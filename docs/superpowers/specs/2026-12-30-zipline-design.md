@@ -1,7 +1,7 @@
 # Zipline: design
 
 Date: 2026-12-30
-Status: draft, awaiting approval
+Status: approved by the owner on 2026-12-30
 
 Items marked **[call]** are the author's decisions, not something the owner asked for. They can be changed.
 
