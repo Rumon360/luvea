@@ -123,8 +123,12 @@ impl PartFile {
     }
 
     /// Moves the file to its final name and returns that name. An existing
-    /// file is never replaced.
-    pub fn finish(&self, source: &Url) -> Result<String, Failure> {
+    /// file is never replaced. `announce` hears each name before it is tried.
+    pub fn finish(
+        &self,
+        source: &Url,
+        announce: impl Fn(&str) -> Result<(), Failure>,
+    ) -> Result<String, Failure> {
         self.file.sync_all()?;
         let part = part_path(&self.dir, &self.name);
         // Marked before it gets its real name, so it's never seen unmarked.
@@ -135,6 +139,10 @@ impl PartFile {
             } else {
                 numbered(&self.name, n)
             };
+            if self.dir.join(&name).exists() {
+                continue;
+            }
+            announce(&name)?;
             match platform::rename_new(&part, &self.dir.join(&name)) {
                 Ok(()) => return Ok(name),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -190,7 +198,7 @@ mod tests {
         let f = PartFile::create(d.path(), "a.bin", Some(6)).unwrap();
         f.writer().write_at(3, b"def").unwrap();
         f.writer().write_at(0, b"abc").unwrap();
-        assert_eq!(f.finish(&url()).unwrap(), "a.bin");
+        assert_eq!(f.finish(&url(), |_| Ok(())).unwrap(), "a.bin");
         let path = d.path().join("a.bin");
         assert_eq!(std::fs::read(&path).unwrap(), b"abcdef");
         assert!(!part_path(d.path(), "a.bin").exists());
@@ -208,7 +216,7 @@ mod tests {
         let f = PartFile::create(d.path(), "a.bin", Some(3)).unwrap();
         f.writer().write_at(0, b"new").unwrap();
         std::fs::write(d.path().join("a.bin"), "mine").unwrap();
-        assert_eq!(f.finish(&url()).unwrap(), "a (1).bin");
+        assert_eq!(f.finish(&url(), |_| Ok(())).unwrap(), "a (1).bin");
         assert_eq!(std::fs::read(d.path().join("a.bin")).unwrap(), b"mine");
         assert_eq!(std::fs::read(d.path().join("a (1).bin")).unwrap(), b"new");
     }

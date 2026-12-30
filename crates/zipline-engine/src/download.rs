@@ -94,6 +94,8 @@ pub struct Facts {
 /// Where a download reports what must be remembered.
 pub trait Host: Send + Sync + 'static {
     fn begun(&self, id: DownloadId, facts: &Facts) -> Result<(), Failure>;
+    /// The file is about to get this name.
+    fn finishing(&self, id: DownloadId, name: &str) -> Result<(), Failure>;
     fn checkpoint(&self, id: DownloadId, segments: Vec<SavedSegment>) -> Result<(), Failure>;
 }
 
@@ -161,13 +163,15 @@ pub async fn run(mut job: Job) -> End {
 impl Job {
     async fn drive(&mut self) -> Result<(String, u64), Stop> {
         let mut failures = 0;
-        let mut seen = 0;
+        // Starting over is only progress if it gets further than before.
+        let mut furthest = 0;
         loop {
+            let start = self.live.wire.load(Relaxed);
             self.wait_until_online().await?;
             let outcome = match self.prepare().await {
                 Ok(Ready::AlreadyFinished(name, total)) => return Ok((name, total)),
                 Ok(Ready::Transfer(shared, first)) => match self.transfer(&shared, first).await {
-                    Ok(()) => return finish(shared).await.map_err(Stop::Failed),
+                    Ok(()) => return self.finish(shared).await.map_err(Stop::Failed),
                     Err(e) => e,
                 },
                 Err(e) => e,
@@ -178,8 +182,9 @@ impl Job {
             if rejection.failure.kind != FailureKind::Temporary {
                 return Err(Stop::Failed(rejection.failure));
             }
-            let wire = self.live.wire.load(Relaxed);
-            if std::mem::replace(&mut seen, wire) != wire {
+            let reached = self.live.wire.load(Relaxed) - start;
+            if reached > furthest {
+                furthest = reached;
                 failures = 0;
             }
             if *self.online.borrow() {
@@ -222,12 +227,13 @@ impl Job {
         if let (Some(name), Some(total), Some(true)) = (&r.name, r.total, r.resumable)
             && let Some(map) = SegmentMap::restore(total, &r.segments)
         {
-            let done = r.dir.join(name);
+            let final_name = r.final_name.as_ref().unwrap_or(name);
+            let done = r.dir.join(final_name);
             if map.is_complete()
                 && !part_path(&r.dir, name).exists()
                 && done.metadata().is_ok_and(|m| m.len() == total)
             {
-                return Ok(Ready::AlreadyFinished(name.clone(), total));
+                return Ok(Ready::AlreadyFinished(final_name.clone(), total));
             }
             let file = PartFile::reopen(&r.dir, name, Some(total))?;
             let unverified = match r.validator {
@@ -260,7 +266,9 @@ impl Job {
         };
         // A second try keeps the name the user has already seen.
         let name = r.name.clone().unwrap_or(begun.name);
-        if r.name.is_some() {
+        // Only an answered download has a part file. Before that the name may
+        // have been chosen by the user and belong to another download.
+        if r.resumable.is_some() {
             let _ = std::fs::remove_file(part_path(&r.dir, &name));
         }
         let file = PartFile::create(&r.dir, &name, begun.total)?;
@@ -272,6 +280,7 @@ impl Job {
         };
         self.host.begun(self.record.id, &facts)?;
         self.record.name = Some(facts.name.clone());
+        self.record.resumable = Some(facts.resumable);
         *self.live.map.lock().unwrap() = Some(SegmentMap::new(facts.total.unwrap_or(UNKNOWN)));
         let current = begun.response.url().clone();
         Ok(Ready::Transfer(
@@ -308,6 +317,17 @@ impl Job {
             live: self.live.clone(),
             silence: self.settings.silence,
         })
+    }
+
+    async fn finish(&self, shared: Arc<Shared>) -> Result<(String, u64), Failure> {
+        let total = shared.live.with_map(|m| m.received());
+        let (host, id) = (self.host.clone(), self.record.id);
+        let name = blocking(move || {
+            let source = &shared.target.url;
+            shared.file.finish(source, |name| host.finishing(id, name))
+        })
+        .await?;
+        Ok((name, total))
     }
 
     /// Moves all bytes. Saves positions on every way out.
@@ -349,7 +369,11 @@ impl Job {
         let live = self.live.clone();
         let mut limit = wanted;
         let mut next = Instant::now();
-        let mut failures = 0;
+        // Set by failures, and not shortened when another connection does well.
+        let mut not_before = next;
+        // Times that every connection was lost, and single losses in between.
+        let mut rounds = 0;
+        let mut strays = 0;
         let mut seen = live.wire.load(Relaxed);
 
         let spawn = |workers: &mut JoinSet<_>, response| {
@@ -379,7 +403,7 @@ impl Job {
                         format!("Zipline ran into a problem. Resume to try again. ({e})"),
                     ).into()),
                 },
-                () = sleep_until(next), if more => {
+                () = sleep_until(next.max(not_before)), if more => {
                     spawn(workers, None);
                     next = Instant::now() + self.settings.ramp;
                     continue;
@@ -406,10 +430,15 @@ impl Job {
             } = rejection;
             let wire = live.wire.load(Relaxed);
             if std::mem::replace(&mut seen, wire) != wire {
-                failures = 0;
+                rounds = 0;
+                strays = 0;
             }
             if online {
-                failures += 1;
+                if workers.is_empty() {
+                    rounds += 1;
+                } else {
+                    strays += 1;
+                }
             }
             let link_problem = matches!(
                 failure.kind,
@@ -419,13 +448,11 @@ impl Job {
                 return Err(failure.into());
             }
             tracing::debug!(id = self.record.id.0, "connection failed: {failure}");
-            let mut attempts = self.settings.max_attempts;
             if !workers.is_empty() {
                 // The others still work, so this is about this connection.
                 if refused {
                     limit = workers.len();
                 }
-                attempts = attempts.saturating_mul(wanted as u32);
             } else if link_problem {
                 // The redirect target may have expired. Ask the original link.
                 let mut current = shared.current.lock().unwrap();
@@ -434,24 +461,18 @@ impl Job {
                 }
                 *current = shared.target.url.clone();
             }
-            if failures >= attempts {
+            let attempts = self.settings.max_attempts;
+            if rounds >= attempts || strays >= attempts.saturating_mul(wanted as u32) {
                 return Err(failure.into());
             }
-            let delay = if workers.is_empty() { failures } else { 1 };
-            next = Instant::now() + self.backoff(delay).max(retry_after.unwrap_or_default());
+            let delay = if workers.is_empty() { rounds } else { 1 };
+            not_before = Instant::now() + self.backoff(delay).max(retry_after.unwrap_or_default());
         }
     }
 }
 
 fn silent() -> Failure {
     Failure::temporary("The server isn't responding. Check your connection, then resume.")
-}
-
-async fn finish(shared: Arc<Shared>) -> Result<(String, u64), Failure> {
-    let total = shared.live.with_map(|m| m.received());
-    let source = shared.target.url.clone();
-    let name = blocking(move || shared.file.finish(&source)).await?;
-    Ok((name, total))
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {

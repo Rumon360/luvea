@@ -35,6 +35,10 @@ pub struct Record {
     pub dir: PathBuf,
     /// Known once the server has answered.
     pub name: Option<String>,
+    /// Set just before the finished file is renamed, so that a crash at that
+    /// moment can be told apart from a lost file.
+    #[serde(default)]
+    pub final_name: Option<String>,
     pub suggested_name: Option<String>,
     pub connections: Option<u8>,
     pub total: Option<u64>,
@@ -178,6 +182,7 @@ mod tests {
             },
             dir: r"C:\Downloads".into(),
             name: Some("a.bin".into()),
+            final_name: None,
             suggested_name: None,
             connections: None,
             total: Some(10),

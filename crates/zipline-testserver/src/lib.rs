@@ -19,6 +19,8 @@ pub struct Behaviour {
     pub ignore_ranges: bool,
     /// Close each connection after sending this many body bytes.
     pub drop_after: Option<usize>,
+    /// Wait this long between the headers and the body.
+    pub body_delay: Duration,
     /// Answer 503 when more responses than this are being sent.
     pub max_connections: usize,
     /// Bytes per second for each connection.
@@ -34,6 +36,8 @@ pub struct Behaviour {
     pub broken_if_range: bool,
     /// Lie in `Content-Range`: added to the first byte position.
     pub range_shift: u64,
+    /// Sent with every 503, in seconds.
+    pub retry_after: Option<u32>,
     /// Redirect requests for `/redirect` here.
     pub redirect_to: Option<String>,
 }
@@ -43,6 +47,7 @@ impl Default for Behaviour {
         Self {
             ignore_ranges: false,
             drop_after: None,
+            body_delay: Duration::ZERO,
             max_connections: usize::MAX,
             throttle: None,
             etag: Some("\"v1\"".into()),
@@ -52,6 +57,7 @@ impl Default for Behaviour {
             gzip_header: false,
             broken_if_range: false,
             range_shift: 0,
+            retry_after: None,
             redirect_to: None,
         }
     }
@@ -64,6 +70,7 @@ struct Shared {
     requests: Mutex<Vec<String>>,
     sending: AtomicUsize,
     peak: AtomicUsize,
+    refused: AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -97,6 +104,7 @@ impl TestServer {
             requests: Mutex::default(),
             sending: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
+            refused: AtomicUsize::new(0),
         });
         let s = shared.clone();
         let task = tokio::spawn(async move {
@@ -125,6 +133,11 @@ impl TestServer {
     /// Raw request heads received so far.
     pub fn requests(&self) -> Vec<String> {
         self.shared.requests.lock().unwrap().clone()
+    }
+
+    /// Requests answered with an error status.
+    pub fn refused(&self) -> usize {
+        self.shared.refused.load(SeqCst)
     }
 
     /// The most responses that were being sent at once.
@@ -186,7 +199,11 @@ async fn serve(mut stream: TcpStream, shared: Arc<Shared>) -> std::io::Result<()
         let sending = Sending::new(&shared);
         let status = b.status.or((sending.1 > b.max_connections).then_some(503));
         if let Some(status) = status {
-            let r = format!("HTTP/1.1 {status} Status\r\nContent-Length: 0\r\n\r\n");
+            shared.refused.fetch_add(1, SeqCst);
+            let wait = b
+                .retry_after
+                .map_or(String::new(), |s| format!("Retry-After: {s}\r\n"));
+            let r = format!("HTTP/1.1 {status} Status\r\n{wait}Content-Length: 0\r\n\r\n");
             stream.write_all(r.as_bytes()).await?;
             continue;
         }
@@ -243,6 +260,7 @@ async fn serve(mut stream: TcpStream, shared: Arc<Shared>) -> std::io::Result<()
         out += "\r\n";
         stream.write_all(out.as_bytes()).await?;
 
+        tokio::time::sleep(b.body_delay).await;
         let body = &content[from..to];
         let body = &body[..body.len().min(b.drop_after.unwrap_or(usize::MAX))];
         match b.throttle {

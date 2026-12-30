@@ -15,7 +15,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -123,12 +123,26 @@ struct Inner {
 struct Entry {
     record: Record,
     running: Option<Running>,
+    /// Held for the whole of each user action, so two can never overlap.
+    action: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl From<Record> for Entry {
+    fn from(record: Record) -> Self {
+        Self {
+            record,
+            running: None,
+            action: Arc::default(),
+        }
+    }
 }
 
 #[derive(Clone)]
 struct Running {
     cancel: CancellationToken,
     done: CancellationToken,
+    /// Stopped by the user rather than by quitting.
+    stopped: Arc<AtomicBool>,
     live: Arc<Live>,
     speed: Arc<AtomicU64>,
 }
@@ -175,10 +189,7 @@ impl Engine {
         std::fs::create_dir_all(&config.data_dir)?;
         let store = Store::open(&config.data_dir.join("downloads.db"))?;
         let entries: BTreeMap<_, _> = (store.all()?.into_iter())
-            .map(|record| {
-                let running = None;
-                (record.id, Entry { record, running })
-            })
+            .map(|record| (record.id, Entry::from(record)))
             .collect();
         let active: Vec<_> = (entries.values())
             .filter(|e| e.record.state == State::Active)
@@ -223,6 +234,7 @@ impl Engine {
             details,
             dir: new.dir,
             name: new.name.map(|n| clean(&n)),
+            final_name: None,
             suggested_name: new.suggested_name,
             connections: new.connections,
             total: None,
@@ -236,8 +248,7 @@ impl Engine {
         };
         let id = self.inner.store.lock().unwrap().insert(&record)?;
         record.id = id;
-        let running = None;
-        self.inner.lock().insert(id, Entry { record, running });
+        self.inner.lock().insert(id, record.into());
         self.inner.send(Event::Added(id));
         if new.start {
             self.inner.start(id)?;
@@ -247,22 +258,19 @@ impl Engine {
 
     /// Stops a download and keeps its progress. Returns once it is saved.
     pub async fn pause(&self, id: DownloadId) -> Result<(), Failure> {
+        let _turn = self.inner.turn(id).await?;
         self.inner.stop(id).await
     }
 
     pub async fn resume(&self, id: DownloadId) -> Result<(), Failure> {
-        let running = self.inner.entry(id, |e| e.running.clone())?;
-        if let Some(r) = running {
-            if !r.cancel.is_cancelled() {
-                return Ok(());
-            }
-            r.done.cancelled().await;
-        }
+        let _turn = self.inner.turn(id).await?;
         self.inner.start(id)
     }
 
-    /// Throws progress away and downloads the file again.
+    /// Throws progress away and downloads the file again. A finished file
+    /// stays, and the new one gets a number.
     pub async fn restart(&self, id: DownloadId) -> Result<(), Failure> {
+        let _turn = self.inner.turn(id).await?;
         self.inner.stop(id).await?;
         self.inner.discard_part(id)?;
         self.inner.change(id, |r| {
@@ -271,6 +279,8 @@ impl Engine {
             r.resumable = None;
             r.validator = None;
             r.finished = None;
+            r.final_name = None;
+            r.state = State::Paused;
         })?;
         self.inner.start(id)
     }
@@ -285,6 +295,7 @@ impl Engine {
     ) -> Result<(), Failure> {
         check_scheme(&url)?;
         take_login(&mut url, &mut details);
+        let _turn = self.inner.turn(id).await?;
         self.inner.stop(id).await?;
         self.inner.change(id, |r| {
             r.url = url;
@@ -295,6 +306,7 @@ impl Engine {
 
     /// Takes a download off the list. A finished file stays where it is.
     pub async fn remove(&self, id: DownloadId) -> Result<(), Failure> {
+        let _turn = self.inner.turn(id).await?;
         self.inner.stop(id).await?;
         self.inner.discard_part(id)?;
         self.inner.store.lock().unwrap().delete(id)?;
@@ -382,6 +394,7 @@ impl Inner {
             // Closing the engine stops every download.
             cancel: self.closing.child_token(),
             done: CancellationToken::new(),
+            stopped: Arc::default(),
             live: Arc::default(),
             speed: Arc::default(),
         };
@@ -428,8 +441,17 @@ impl Inner {
         Ok(())
     }
 
+    /// Waits until no other action runs on this download. Fails if one of
+    /// them removed it.
+    async fn turn(&self, id: DownloadId) -> Result<tokio::sync::OwnedMutexGuard<()>, Failure> {
+        let action = self.entry(id, |e| e.action.clone())?;
+        let turn = action.lock_owned().await;
+        self.entry(id, |_| turn)
+    }
+
     async fn stop(&self, id: DownloadId) -> Result<(), Failure> {
         if let Some(r) = self.entry(id, |e| e.running.clone())? {
+            r.stopped.store(true, Relaxed);
             r.cancel.cancel();
             r.done.cancelled().await;
         }
@@ -437,8 +459,8 @@ impl Inner {
     }
 
     fn ended(&self, id: DownloadId, end: End) {
-        let closing = self.closing.is_cancelled();
-        let _ = self.entry(id, |e| e.running = None);
+        let running = self.entry(id, |e| e.running.take()).ok().flatten();
+        let stopped = running.is_some_and(|r| r.stopped.load(Relaxed));
         let result = self.change(id, |r| match end {
             End::Finished { name, total } => {
                 r.state = State::Finished;
@@ -449,9 +471,9 @@ impl Inner {
                 // Cookies and passwords have done their job.
                 r.details = RequestDetails::default();
             }
-            // Still marked active, so it continues next time.
-            End::Cancelled if closing => {}
-            End::Cancelled => r.state = State::Paused,
+            End::Cancelled if stopped => r.state = State::Paused,
+            // Zipline is quitting. Still active, so it continues next time.
+            End::Cancelled => {}
             End::Failed(f) => {
                 r.state = match f.kind {
                     FailureKind::DiskFull => State::Paused,
@@ -489,6 +511,10 @@ impl Host for Inner {
             r.validator = facts.validator.clone();
             r.segments.clear();
         })
+    }
+
+    fn finishing(&self, id: DownloadId, name: &str) -> Result<(), Failure> {
+        self.change(id, |r| r.final_name = Some(name.to_owned()))
     }
 
     fn checkpoint(&self, id: DownloadId, segments: Vec<SavedSegment>) -> Result<(), Failure> {

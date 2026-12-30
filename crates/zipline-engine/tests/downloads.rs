@@ -367,3 +367,150 @@ async fn progress_is_limited_and_stops_when_idle() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(events.try_recv().is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chosen_name_never_touches_another_download() {
+    let content = sample(16 * MB, 21);
+    let s = TestServer::start(content.clone(), slow()).await;
+    let d = TempDir::new().unwrap();
+    let e = open(&d);
+    let named = || {
+        let mut n = NewDownload::new(Url::parse(&s.url("x")).unwrap(), d.path());
+        n.name = Some("same.bin".into());
+        n
+    };
+    let first = e.add(named()).unwrap();
+    until(&e, first, |i| i.received > MB as u64).await;
+    e.pause(first).await.unwrap();
+    let second = e.add(named()).unwrap();
+    until(&e, second, |i| i.received > 0).await;
+    let third = e.add(named()).unwrap();
+    until(&e, third, |i| i.received > 0).await;
+
+    s.change(|b| b.throttle = None);
+    let before = s.requests().len();
+    e.resume(first).await.unwrap();
+    let mut names = Vec::new();
+    for id in [first, second, third] {
+        let info = settled(&e, id).await;
+        names.push(info.name.clone().unwrap());
+        until(&e, id, |i| i.state == State::Finished).await;
+        let data = std::fs::read(d.path().join(info.name.unwrap())).unwrap();
+        assert!(data == content);
+    }
+    assert_eq!(names, ["same.bin", "same (1).bin", "same (2).bin"]);
+    assert!(
+        !s.requests()[before..]
+            .iter()
+            .any(|r| r.contains("bytes=0-"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gives_up_when_starting_over_never_gets_further() {
+    let b = Behaviour {
+        ignore_ranges: true,
+        drop_after: Some(200_000),
+        ..Default::default()
+    };
+    let s = TestServer::start(sample(MB, 1), b).await;
+    let d = TempDir::new().unwrap();
+    let e = open(&d);
+    let id = add(&e, &s, &d);
+    assert_eq!(settled(&e, id).await.state, State::Failed);
+    let tries = s.requests().len();
+    assert!((10..=14).contains(&tries), "{tries}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn losing_all_connections_at_once_is_one_attempt() {
+    let s = TestServer::start(sample(32 * MB, 1), slow()).await;
+    let d = TempDir::new().unwrap();
+    let e = open(&d);
+    let id = add(&e, &s, &d);
+    until(&e, id, |i| i.connections == 8 && i.received > MB as u64).await;
+    // All connections open, then all are lost, without a byte of progress.
+    s.change(|b| {
+        b.throttle = None;
+        b.drop_after = Some(0);
+        b.body_delay = Duration::from_millis(100);
+    });
+    e.pause(id).await.unwrap();
+    let before = s.requests().len();
+    e.resume(id).await.unwrap();
+    assert_eq!(settled(&e, id).await.state, State::Failed);
+    let tries = s.requests().len() - before;
+    // Ten rounds of about eight, not ten connections.
+    assert!((50..=88).contains(&tries), "{tries}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn actions_at_the_same_time_never_leave_strays() {
+    let s = TestServer::start(sample(16 * MB, 1), slow()).await;
+    let d = TempDir::new().unwrap();
+    let e = open(&d);
+    for round in 0..20 {
+        let id = add(&e, &s, &d);
+        if round % 2 == 0 {
+            until(&e, id, |i| i.received > 0).await;
+        }
+        let _ = tokio::join!(e.remove(id), e.resume(id), e.restart(id), e.pause(id));
+        // Whatever the order was, removing wins and nothing is left behind.
+        assert!(e.get(id).is_none());
+    }
+    e.shutdown().await;
+    assert_eq!(leftovers(d.path()), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restarting_a_finished_file_keeps_the_old_one() {
+    let content = sample(MB, 1);
+    let s = TestServer::start(content.clone(), Behaviour::default()).await;
+    let d = TempDir::new().unwrap();
+    let e = open(&d);
+    let id = add(&e, &s, &d);
+    settled(&e, id).await;
+    e.restart(id).await.unwrap();
+    let info = settled(&e, id).await;
+    assert_eq!(info.name.as_deref(), Some("file (1).bin"));
+    assert_file(&info, &content);
+    assert!(d.path().join("file.bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_just_before_quitting_is_remembered() {
+    let s = TestServer::start(sample(16 * MB, 1), slow()).await;
+    let d = TempDir::new().unwrap();
+    let e = open(&d);
+    let id = add(&e, &s, &d);
+    until(&e, id, |i| i.received > 0).await;
+    let (paused, ()) = tokio::join!(e.pause(id), e.shutdown());
+    paused.unwrap();
+    drop(e);
+    assert_eq!(open(&d).get(id).unwrap().state, State::Paused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waits_as_long_as_the_server_asks() {
+    let b = Behaviour {
+        throttle: Some(2 * MB),
+        retry_after: Some(3),
+        ..Default::default()
+    };
+    let content = sample(8 * MB, 1);
+    let s = TestServer::start(content.clone(), b).await;
+    let d = TempDir::new().unwrap();
+    let e = open(&d);
+    let mut new = NewDownload::new(Url::parse(&s.url("file.bin")).unwrap(), d.path());
+    // Three connections get unequal shares, so one is still busy when the
+    // others finish and look for more work.
+    new.connections = Some(3);
+    let id = e.add(new).unwrap();
+    until(&e, id, |i| i.connections == 3).await;
+    // Running segments still finish, and each frees a connection.
+    s.change(|b| b.status = Some(503));
+    until(&e, id, |i| i.connections == 0 && s.refused() > 0).await;
+    assert_eq!(s.refused(), 1);
+    s.change(|b| b.status = None);
+    assert_file(&settled(&e, id).await, &content);
+}
