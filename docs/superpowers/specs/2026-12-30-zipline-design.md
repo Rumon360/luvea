@@ -238,10 +238,11 @@ These rules are the standard for all UI work. They were drawn from web design gu
 | Danger button text | 3.61 | 1.75 | 4.5 |
 | Success text on its fill | 2.18 | 1.89 | 4.5 |
 | Muted text on muted background | 4.35 | 6.00 | 4.5 |
-| Input border on background | 1.26 | 1.48 | 3 |
 | Focus ring on background | 2.52 | 4.18 | 3 |
 
-**Checking:** each finished screen is captured in both themes at minimum, default and wide sizes and at 100% and 200% Windows scaling, then checked against these rules. An automated test measures every text, border and focus pair in both themes.
+Input borders stay as light as shadcn's, below the 3:1 target, because the owner prefers that look. The focus ring still meets it.
+
+**Checking:** each finished screen is captured in both themes at minimum, default and wide sizes and at 100% and 200% Windows scaling, then checked against these rules. An automated test measures the text, progress and focus pairs in both themes.
 
 Closing the window destroys it and frees its graphics memory. The app must keep running without a window (GPUI's explicit quit mode).
 
