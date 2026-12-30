@@ -3,6 +3,7 @@
 use super::add::{DIALOG_WIDTH, choose_folder, folder_row};
 use crate::{
     app,
+    icons::Lucide,
     model::Status,
     platform,
     settings::{Appearance, CONNECTIONS, Settings},
@@ -12,8 +13,8 @@ use gpui_kit::{
     App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Window,
     component::{
-        ActiveTheme as _, StyledExt as _, WindowExt as _,
-        button::Button,
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+        button::{Button, ButtonVariants as _},
         h_flex,
         radio::{Radio, RadioGroup},
         switch::Switch,
@@ -24,10 +25,10 @@ use gpui_kit::{
     px,
 };
 
-const APPEARANCES: [(Appearance, &str); 3] = [
-    (Appearance::Light, "Light"),
-    (Appearance::Dark, "Dark"),
-    (Appearance::System, "Same as Windows"),
+const APPEARANCES: [(Appearance, &str, Lucide); 3] = [
+    (Appearance::Light, "Light", Lucide::Sun),
+    (Appearance::Dark, "Dark", Lucide::Moon),
+    (Appearance::System, "System", Lucide::Monitor),
 ];
 
 struct Preferences {
@@ -86,14 +87,28 @@ impl Render for Preferences {
         let s = app::settings(cx).clone();
         let folder = app::folder(cx);
 
-        let themes = RadioGroup::horizontal("theme")
-            .gap_6()
-            .selected_index(APPEARANCES.iter().position(|a| a.0 == s.appearance))
-            .children(APPEARANCES.map(|(_, name)| Radio::new(name).label(name)))
-            .on_change(cx.listener(|_, ix: &usize, _, cx| {
-                let choice = APPEARANCES[*ix].0;
-                save(cx, |s| s.appearance = choice);
-                theme::apply(choice, cx);
+        let theme = cx.theme();
+        let (track, thumb, border) = (theme.muted, theme.background, theme.border);
+        let themes = h_flex()
+            .flex_none()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(theme.radius_lg)
+            .bg(track)
+            .children(APPEARANCES.map(|(choice, name, icon)| {
+                let on = choice == s.appearance;
+                Button::new(name)
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(icon))
+                    .tooltip(name)
+                    .toggled(on)
+                    .border_1()
+                    .when(on, |b| b.bg(thumb).border_color(border))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        save(cx, |s| s.appearance = choice);
+                        theme::apply(choice, cx);
+                    }))
             }));
         let connections = RadioGroup::horizontal("connections")
             .gap_6()
@@ -142,7 +157,12 @@ impl Render for Preferences {
             .pt_2()
             .text_size(px(14.))
             .gap_6()
-            .child(group("Theme", themes))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(div().font_medium().child("Theme"))
+                    .child(themes),
+            )
             .child(group("Save files to", folder_row(&folder, change, cx)))
             .child(group(
                 "Connections per download",

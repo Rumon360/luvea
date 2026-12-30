@@ -93,10 +93,10 @@ pub fn render(d: &DownloadInfo, downloads: &Downloads, cx: &App) -> impl IntoEle
 
     v_flex()
         .flex_none()
-        .px_4()
-        .py_3()
+        .p_4()
         .gap_3()
-        .border_t_1()
+        .rounded(t.radius_lg)
+        .border_1()
         .border_color(t.border)
         .child(header)
         .when(!finished, |p| {

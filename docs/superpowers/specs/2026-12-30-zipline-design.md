@@ -205,7 +205,7 @@ Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin bor
 +------------------------------------------------------------------------------+
 ```
 
-- **List:** virtualised, with sortable and resizable columns and multi-select. The right-click menu has open, open folder, pause, resume, copy link, refresh link, move to queue, limit speed, remove from list and delete file.
+- **List:** virtualised, with sortable columns of fixed width and multi-select. The right-click menu has open, open folder, pause, resume, copy link, refresh link, move to queue, limit speed, remove from list and delete file.
 - **Details panel:** opens on selection and can be closed. Shows the live segment map, speed graph, link, folder and errors.
 - **Add dialog:** one or more links, name, category, folder, and "Start now" or "Add to queue". A valid link on the clipboard is filled in.
 - **Remove from list:** takes the entry out at once and shows "Removed from list. Undo". The file stays. An unfinished download asks first, because its partial data is deleted.
@@ -222,8 +222,8 @@ Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin bor
 
 These rules are the standard for all UI work. They were drawn from web design guidance, so they are already translated for GPUI:
 
-- **Layout:** group with space before lines, with the gap between groups at least twice the gap inside one. "Add" is the only filled button in the main view. The name column shrinks first and shortens with an ellipsis; the full name is in a tooltip and the details panel. Icons, sizes and speeds never shrink. Minimum window is 720 × 480, and below about 960 wide the sidebar collapses to icons with tooltips. **[call]**
-- **Type:** Segoe UI Variable, falling back to Segoe UI. 14px for the interface, 13px for captions, never below 12px. Weights 400, 500 and 600 only. Tabular numbers for size, speed, percentage and time left, so columns don't jitter. **[call]**
+- **Layout:** group with space before lines, with the gap between groups at least twice the gap inside one. "Add" is the only filled button in the main view; Resume, Pause and Remove are outlined and appear only when they apply. Settings sits at the foot of the sidebar. The name column shrinks first and shortens with an ellipsis; the full name is in a tooltip and the details panel. Icons, sizes and speeds never shrink. Minimum window is 720 × 480, and below about 960 wide the sidebar collapses to icons with tooltips. **[call]**
+- **Type:** Geist, bundled with the app (Open Font License). 14px for the interface, 13px for captions, never below 12px. Weights 400, 500 and 600 only. Tabular numbers for size, speed, percentage and time left, so columns don't jitter.
 - **Colour:** one neutral ramp, one accent and only the status colours in use, always through named theme tokens. One colour has one meaning. Statuses are soft pills with a Lucide icon and text: green finished, red failed, amber needs attention, grey paused or queued.
 - **Surfaces:** nested corners use inner radius plus padding. Borders mark structure and shadows mark floating layers.
 - **Icons:** Lucide only, 16px beside text, coloured by the current text colour. Stroke is 1.5px rendered beside regular text and 2px beside medium or semibold.

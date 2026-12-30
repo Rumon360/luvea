@@ -11,7 +11,7 @@ use crate::{
     theme,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Div, Edges, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window,
     base::SelectionKey,
@@ -27,20 +27,27 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 use zipline_engine::{DownloadId, DownloadInfo, State};
 
-const COLUMNS: [(SortBy, &str, &str, f32); 5] = [
-    (SortBy::Name, "name", "Name", 200.),
+pub const ROW: f32 = 44.;
+
+/// Name and progress share the width that is left, so neither one takes over.
+const COLUMNS: [(SortBy, &str, &str, f32); 6] = [
+    (SortBy::Name, "name", "Name", 150.),
+    (SortBy::Progress, "progress", "Status", 150.),
     (SortBy::Size, "size", "Size", 84.),
-    (SortBy::Progress, "progress", "Progress", 176.),
-    (SortBy::Speed, "speed", "Speed", 92.),
-    (SortBy::Left, "left", "Time left", 92.),
+    (SortBy::Speed, "speed", "Speed", 96.),
+    (SortBy::Left, "left", "Time left", 104.),
+    // Left out of narrow windows, so it stays last.
+    (SortBy::Added, "added", "Added", 104.),
 ];
 
 pub struct Rows {
     pub downloads: Entity<Downloads>,
     pub filter: Filter,
     pub search: String,
+    pub narrow: bool,
     sort: Sort,
     visible: Vec<usize>,
 }
@@ -51,6 +58,7 @@ impl Rows {
             downloads,
             filter: Filter::All,
             search: String::new(),
+            narrow: false,
             sort: Sort::default(),
             visible: Vec::new(),
         };
@@ -113,6 +121,10 @@ pub fn status_pill(status: Status, cx: &App) -> impl IntoElement {
         .child(status.label())
 }
 
+fn now() -> u64 {
+    (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |t| t.as_secs())
+}
+
 fn progress_text(d: &DownloadInfo) -> String {
     match d.total {
         Some(total) => format!("{}%", format::percent(d.received, total)),
@@ -130,6 +142,7 @@ fn cell_text(d: &DownloadInfo, col: usize) -> Option<String> {
             s => format!("{}, {}", s.label(), progress_text(d)),
         },
         SortBy::Speed if d.state == State::Active && d.connections > 0 => format::speed(d.speed),
+        SortBy::Added => format::ago(d.added, now()),
         SortBy::Left => format::duration(model::seconds_left(d)?),
         _ => return None,
     })
@@ -137,7 +150,7 @@ fn cell_text(d: &DownloadInfo, col: usize) -> Option<String> {
 
 impl TableDelegate for Rows {
     fn columns_count(&self, _: &App) -> usize {
-        COLUMNS.len()
+        COLUMNS.len() - usize::from(self.narrow)
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -153,17 +166,22 @@ impl TableDelegate for Rows {
         };
         let column = Column::new(key, name)
             .width(px(width))
-            .min_width(px(if ix == 0 { 140. } else { 64. }))
+            .min_width(px(width))
             .movable(false)
+            .paddings(Edges {
+                left: px(12.),
+                right: px(12.),
+                ..Default::default()
+            })
             .sort(sort);
         match by {
-            SortBy::Size | SortBy::Speed | SortBy::Left => column.text_right(),
-            _ => column,
+            SortBy::Name | SortBy::Progress => column,
+            _ => column.text_right(),
         }
     }
 
     fn fill_column(&self, ix: usize, _: &App) -> bool {
-        ix == 0
+        ix <= 1
     }
 
     fn perform_sort(
@@ -182,6 +200,19 @@ impl TableDelegate for Rows {
         };
         self.rebuild(cx);
         cx.notify();
+    }
+
+    fn render_th(
+        &mut self,
+        ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div()
+            .w_full()
+            .text_size(px(13.))
+            .font_medium()
+            .child(COLUMNS[ix].2)
     }
 
     fn render_tr(
@@ -203,7 +234,7 @@ impl TableDelegate for Rows {
         let Some(d) = self.row(row, cx) else {
             return div().into_any_element();
         };
-        match COLUMNS[col].0 {
+        let content = match COLUMNS[col].0 {
             SortBy::Name => name_cell(d, window, cx),
             SortBy::Progress => progress_cell(d, cx),
             _ => div()
@@ -213,7 +244,14 @@ impl TableDelegate for Rows {
                 .text_color(cx.theme().muted_foreground)
                 .children(cell_text(d, col))
                 .into_any_element(),
-        }
+        };
+        h_flex()
+            // One less for the line between rows.
+            .h(px(ROW - 1.))
+            .w_full()
+            .text_size(px(14.))
+            .child(content)
+            .into_any_element()
     }
 
     fn cell_label(&self, row: usize, col: usize, cx: &App) -> Option<SharedString> {
@@ -301,7 +339,7 @@ fn name_cell(d: &DownloadInfo, window: &Window, cx: &App) -> AnyElement {
     let tip = name.clone();
     // Only names that may be cut short need one. This guesses the room left
     // by the sidebar and the other columns, and errs towards showing it.
-    let room = f32::from(window.viewport_size().width) - 700.;
+    let room = (f32::from(window.viewport_size().width) - 720.) / 2.;
     let long = name.chars().count() as f32 * 7. > room;
     h_flex()
         .id(("name", d.id.0 as usize))

@@ -6,12 +6,13 @@ param(
     # Position inside the window to click first, in screen pixels.
     [int[]] $Click,
     [switch] $RightClick,
-    [string] $Keys,
+    # A virtual key code to press, such as 46 for Delete.
+    [int] $Key,
     [int] $Wait = 700,
     # Copies the screen, which includes menus that reach outside the window.
     [switch] $Screen
 )
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public class Win {
@@ -21,10 +22,9 @@ public class Win {
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int s);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref P p);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 }
 '@
@@ -34,19 +34,22 @@ if (-not $h) { throw 'Zipline has no window open.' }
 if ($Width) { [Win]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $Width, $Height, 0x16) | Out-Null }
 $r = New-Object Win+R
 [Win]::GetWindowRect($h, [ref] $r) | Out-Null
-if ($Click -or $Keys) {
-    [Win]::SetForegroundWindow($h) | Out-Null
-    Start-Sleep -Milliseconds 150
-    # Never send input to somebody else's window.
-    if ([Win]::GetForegroundWindow() -ne $h) { throw 'Zipline is not in front.' }
-    if ($Click) {
-        [Win]::SetCursorPos($r.L + $Click[0], $r.T + $Click[1]) | Out-Null
-        $down, $up = if ($RightClick) { 8, 16 } else { 2, 4 }
-        [Win]::mouse_event($down, 0, 0, 0, [IntPtr]::Zero)
-        [Win]::mouse_event($up, 0, 0, 0, [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 150
-    }
-    if ($Keys) { [System.Windows.Forms.SendKeys]::SendWait($Keys) }
+if ($Click) {
+    # Sent to the window itself, so the real pointer and the window in front
+    # stay as they are. Hover effects from the real pointer don't appear.
+    $c = New-Object Win+P; $c.X = $r.L + $Click[0]; $c.Y = $r.T + $Click[1]
+    [Win]::ScreenToClient($h, [ref] $c) | Out-Null
+    $at = [IntPtr] (($c.Y -shl 16) -bor ($c.X -band 0xffff))
+    $down, $up, $held = if ($RightClick) { 0x204, 0x205, 2 } else { 0x201, 0x202, 1 }
+    [Win]::PostMessage($h, 0x200, [IntPtr]::Zero, $at) | Out-Null
+    Start-Sleep -Milliseconds 60
+    [Win]::PostMessage($h, $down, [IntPtr] $held, $at) | Out-Null
+    Start-Sleep -Milliseconds 60
+    [Win]::PostMessage($h, $up, [IntPtr]::Zero, $at) | Out-Null
+}
+if ($Key) {
+    [Win]::PostMessage($h, 0x100, [IntPtr] $Key, [IntPtr]::Zero) | Out-Null
+    [Win]::PostMessage($h, 0x101, [IntPtr] $Key, [IntPtr]::Zero) | Out-Null
 }
 Start-Sleep -Milliseconds $Wait
 $w, $t = ($r.Rt - $r.L), ($r.B - $r.T)

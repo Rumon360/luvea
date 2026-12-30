@@ -18,54 +18,44 @@ icon_assets!(
         CirclePause,
         CircleX,
         Clapperboard,
-        ClipboardCopy,
         Download,
         File,
         FileText,
         Folder,
-        FolderOpen,
         Inbox,
-        Link,
         List,
         ListX,
         LoaderCircle,
+        Monitor,
+        Moon,
         Music,
         Pause,
         Play,
         Plus,
-        RefreshCw,
-        RotateCcw,
         Search,
         Settings,
-        SquareArrowOutUpRight,
-        Trash,
+        Sun,
         TriangleAlert,
         X,
     ]
 );
+
+/// Zipline's logo, for use at 20px.
+pub const LOGO: &str = "mark.png";
 
 /// Zipline's icons first, then the ones the components need.
 pub struct ZiplineAssets;
 
 impl AssetSource for ZiplineAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == LOGO {
+            return Ok(Some(include_bytes!("../assets/mark.png").into()));
+        }
         // `Assets` fails for names it doesn't have, so it goes second.
-        let svg = match Extra.load(path)? {
-            Some(svg) => svg,
-            None => match Assets.load(path)? {
-                Some(svg) => svg,
-                None => return Ok(None),
-            },
-        };
-        // Lucide draws 2px lines on a 24px grid, which is a thin 1.33px at
-        // the 16px used here. 2.25 gives the 1.5px that suits the text.
-        Ok(Some(match std::str::from_utf8(&svg) {
-            Ok(text) => text
-                .replace("stroke-width=\"2\"", "stroke-width=\"2.25\"")
-                .into_bytes()
-                .into(),
-            Err(_) => svg,
-        }))
+        match Extra.load(path)? {
+            Some(svg) => Ok(Some(svg)),
+            None => Assets.load(path),
+        }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -83,8 +73,7 @@ mod tests {
     #[test]
     fn finds_our_icons_and_the_components_icons() {
         for path in Extra.list("icons/").unwrap() {
-            let svg = ZiplineAssets.load(&path).unwrap().expect("bundled");
-            assert!(String::from_utf8_lossy(&svg).contains("stroke-width=\"2.25\""));
+            assert!(ZiplineAssets.load(&path).unwrap().is_some());
         }
         let check = gpui_kit::component::IconName::Check.path();
         assert!(ZiplineAssets.load(&check).unwrap().is_some());

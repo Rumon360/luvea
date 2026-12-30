@@ -4,13 +4,13 @@ use super::{
     Add, CONTEXT, CloseDetails, CopyLink, DeleteFile, Find, Open, OpenFolder, OpenSettings,
     PasteLinks, Pause, RefreshLink, Remove, Restart, Resume, SelectAll, Tabular, add, confirm,
     details, preferences,
-    table::{Rows, category_icon},
+    table::{ROW, Rows, category_icon},
 };
 use crate::{
     app::{self, Zipline},
     downloads::{Change, Downloads},
     format,
-    icons::Lucide,
+    icons::{LOGO, Lucide},
     model::{Category, Filter, clipboard_links},
     settings::Appearance,
     theme,
@@ -20,7 +20,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
     Subscription, Window,
     component::{
-        ActiveTheme as _, Collapsible, Disableable as _, Icon, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Collapsible, FocusableExt as _, Icon, Sizable as _, Size, StyledExt as _,
         TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -30,7 +30,7 @@ use gpui_kit::{
         table::{DataTable, TableEvent, TableState},
         v_flex,
     },
-    div,
+    div, img,
     prelude::FluentBuilder as _,
     px,
 };
@@ -82,6 +82,7 @@ impl MainWindow {
                 .multiple(true)
                 .col_selectable(false)
                 .col_movable(false)
+                .col_resizable(false)
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search downloads"));
 
@@ -108,6 +109,7 @@ impl MainWindow {
                     this.rebuild(cx);
                 }
             }),
+            cx.observe_window_bounds(window, |this, window, cx| this.fit(window, cx)),
             cx.observe_window_appearance(window, |_, _, cx| {
                 if app::settings(cx).appearance == Appearance::System {
                     theme::apply(Appearance::System, cx);
@@ -115,13 +117,26 @@ impl MainWindow {
             }),
         ];
         table.focus_handle(cx).focus(window, cx);
-        Self {
+        let mut this = Self {
             downloads,
             table,
             search,
             shown: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.fit(window, cx);
+        this
+    }
+
+    /// Leaves out the least useful column when there is no room for it.
+    fn fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let narrow = window.viewport_size().width < px(WIDE);
+        self.table.update(cx, |t, cx| {
+            if t.delegate().narrow != narrow {
+                t.delegate_mut().narrow = narrow;
+                t.refresh(cx);
+            }
+        });
     }
 
     fn on_table(
@@ -297,7 +312,12 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn sidebar(&self, collapsed: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar(
+        &self,
+        collapsed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let views = [
             (Filter::All, "All", Lucide::List),
             (Filter::Active, "Active", Lucide::Download),
@@ -328,6 +348,16 @@ impl MainWindow {
         };
         let views = views.map(&mut item);
         let types = types.map(&mut item);
+        let settings = SidebarMenuItem::new("Settings")
+            .icon(Icon::new(Lucide::Settings))
+            .on_click(cx.listener(|this, _, w, cx| this.settings(&OpenSettings, w, cx)));
+        let footer = SidebarItem::render(
+            SidebarMenu::new().child(settings).collapsed(collapsed),
+            "sidebar-footer",
+            window,
+            cx,
+        )
+        .into_any_element();
         Sidebar::new("sidebar")
             .collapsed(collapsed)
             .when(!collapsed, |s| s.w(px(200.)))
@@ -339,58 +369,64 @@ impl MainWindow {
                 SidebarGroup::new("Types").child(SidebarMenu::new().children(types)),
                 px(12.),
             ))
+            .footer(div().w_full().child(footer))
     }
 
+    /// Search on the left, actions on the right. Actions for the selection
+    /// appear only while they apply, so nothing here is ever greyed out.
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let chosen = self.selected(cx);
         let any = |states: &[State]| chosen.iter().any(|d| states.contains(&d.state));
+        let muted = cx.theme().muted_foreground;
         let tool = |id: &'static str, icon: Lucide, label: &'static str| {
-            Button::new(id).ghost().icon(Icon::new(icon)).label(label)
+            Button::new(id)
+                .outline()
+                .icon(Icon::new(icon).text_color(muted))
+                .label(label)
         };
+        let search = Input::new(&self.search)
+            .cleanable(true)
+            .aria_label("Search downloads")
+            .prefix(Icon::new(Lucide::Search).small().text_color(muted));
         h_flex()
             .flex_none()
-            .h(px(48.))
-            .px_3()
-            .gap_1()
+            .gap_2()
+            .child(div().flex_1().min_w(px(120.)).max_w(px(280.)).child(search))
+            .child(div().flex_1())
+            .when(chosen.len() > 1, |t| {
+                t.child(
+                    div()
+                        .flex_none()
+                        .pr_2()
+                        .text_size(px(13.))
+                        .text_color(muted)
+                        .child(format!("{} selected", chosen.len())),
+                )
+            })
+            .when(any(&[State::Paused, State::Failed]), |t| {
+                t.child(
+                    tool("resume", Lucide::Play, "Resume")
+                        .on_click(cx.listener(|this, _, w, cx| this.resume(&Resume, w, cx))),
+                )
+            })
+            .when(any(&[State::Active]), |t| {
+                t.child(
+                    tool("pause", Lucide::Pause, "Pause")
+                        .on_click(cx.listener(|this, _, w, cx| this.pause(&Pause, w, cx))),
+                )
+            })
+            .when(!chosen.is_empty(), |t| {
+                t.child(
+                    tool("remove", Lucide::X, "Remove")
+                        .on_click(cx.listener(|this, _, w, cx| this.remove(&Remove, w, cx))),
+                )
+            })
             .child(
                 Button::new("add")
                     .primary()
                     .icon(Icon::new(Lucide::Plus))
                     .label("Add")
-                    .mr_2()
                     .on_click(cx.listener(|this, _, w, cx| this.add(&Add, w, cx))),
-            )
-            .child(
-                tool("resume", Lucide::Play, "Resume")
-                    .disabled(!any(&[State::Paused, State::Failed]))
-                    .on_click(cx.listener(|this, _, w, cx| this.resume(&Resume, w, cx))),
-            )
-            .child(
-                tool("pause", Lucide::Pause, "Pause")
-                    .disabled(!any(&[State::Active]))
-                    .on_click(cx.listener(|this, _, w, cx| this.pause(&Pause, w, cx))),
-            )
-            .child(
-                tool("remove", Lucide::ListX, "Remove")
-                    .disabled(chosen.is_empty())
-                    .on_click(cx.listener(|this, _, w, cx| this.remove(&Remove, w, cx))),
-            )
-            .child(div().flex_1())
-            .when(chosen.len() > 1, |t| {
-                t.child(
-                    div()
-                        .pr_2()
-                        .text_size(px(13.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("{} selected", chosen.len())),
-                )
-            })
-            .child(
-                Button::new("settings")
-                    .ghost()
-                    .icon(Icon::new(Lucide::Settings))
-                    .tooltip("Settings")
-                    .on_click(cx.listener(|this, _, w, cx| this.settings(&OpenSettings, w, cx))),
             )
     }
 
@@ -420,28 +456,12 @@ impl MainWindow {
             })
     }
 
-    fn title_bar(&self, cx: &App) -> impl IntoElement + use<> {
-        let search = Input::new(&self.search)
-            .small()
-            .cleanable(true)
-            .aria_label("Search downloads")
-            .prefix(
-                Icon::new(Lucide::Search)
-                    .small()
-                    .text_color(cx.theme().muted_foreground),
-            );
-        TitleBar::new().h(px(44.)).child(
+    fn title_bar(&self) -> impl IntoElement + use<> {
+        TitleBar::new().h(px(40.)).child(
             h_flex()
-                .w_full()
-                .gap_4()
-                .child(div().w(px(80.)).font_semibold().child("Zipline"))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .justify_center()
-                        .child(div().w_full().max_w(px(360.)).child(search)),
-                )
-                .child(div().w(px(80.))),
+                .gap_2()
+                .child(img(LOGO).size(px(20.)))
+                .child(div().font_medium().child("Zipline")),
         )
     }
 }
@@ -459,15 +479,36 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = window.viewport_size().width < px(WIDE);
         let shown = (self.shown).and_then(|id| self.downloads.read(cx).get(id).cloned());
+        let keyboard =
+            self.table.focus_handle(cx).is_focused(window) && window.last_input_was_keyboard();
         let table = DataTable::new(&self.table)
+            .with_size(Size::Size(px(ROW)))
+            .header_row_height(px(40.))
             .bordered(false)
+            .focus_ring(false)
             .accessibility_label("Downloads");
         let main = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
+            .p_4()
+            .gap_4()
             .child(self.toolbar(cx))
-            .child(div().flex_1().min_h_0().child(table))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    // Shows where the keyboard is before a row is chosen.
+                    .border_color(if keyboard {
+                        cx.theme().ring
+                    } else {
+                        cx.theme().border
+                    })
+                    .child(table),
+            )
             .when_some(shown, |v, d| {
                 v.child(details::render(&d, self.downloads.read(cx), cx))
             });
@@ -489,13 +530,13 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::settings))
             .on_action(cx.listener(Self::close_details))
-            .child(self.title_bar(cx))
+            .child(self.title_bar())
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(self.sidebar(narrow, cx))
+                    .child(self.sidebar(narrow, window, cx))
                     .child(main),
             )
             .child(self.status(cx))

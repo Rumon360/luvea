@@ -47,6 +47,18 @@ pub fn percent(received: u64, total: u64) -> u8 {
     ((received as u128 * 100 / total as u128) as u8).min(99)
 }
 
+/// How long ago, from two times in seconds: `5m ago`.
+pub fn ago(then: u64, now: u64) -> String {
+    match now.saturating_sub(then) {
+        0..60 => "Just now".into(),
+        s @ 60..3600 => format!("{}m ago", s / 60),
+        s @ 3600..86_400 => format!("{}h ago", s / 3600),
+        s @ 86_400..2_592_000 => format!("{}d ago", s / 86_400),
+        s @ 2_592_000..31_536_000 => format!("{}mo ago", s / 2_592_000),
+        s => format!("{}y ago", s / 31_536_000),
+    }
+}
+
 pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -74,6 +86,17 @@ mod tests {
         assert_eq!(duration(3600 * 3 + 300), "3h 5m");
         assert_eq!(duration(86400 * 2 + 3600 * 4), "2d 4h");
         assert_eq!(duration(u64::MAX), "over 99 days");
+    }
+
+    #[test]
+    fn times_ago() {
+        let now = 100_000_000;
+        assert_eq!(ago(now + 5, now), "Just now");
+        assert_eq!(ago(now - 119, now), "1m ago");
+        assert_eq!(ago(now - 7200, now), "2h ago");
+        assert_eq!(ago(now - 86_400 * 3, now), "3d ago");
+        assert_eq!(ago(now - 86_400 * 65, now), "2mo ago");
+        assert_eq!(ago(now - 86_400 * 800, now), "2y ago");
     }
 
     #[test]

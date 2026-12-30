@@ -9975,7 +9975,6 @@ dependencies = [
  "windows 0.101.0",
  "winresource",
  "zipline-engine",
- "zipline-testserver",
 ]
 
 [[package]]

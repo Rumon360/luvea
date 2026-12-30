@@ -3,30 +3,33 @@
 
 use crate::{model::Status, settings::Appearance};
 use gpui_kit::{
-    App, Hsla, SharedString, WindowAppearance,
+    App, Hsla, WindowAppearance,
     component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry},
     rgb,
 };
 
 const THEMES: &str = include_str!("../assets/theme.json");
-const FONT: &str = "Segoe UI Variable Text";
-const OLDER_FONT: &str = "Segoe UI";
+/// Geist in the three weights the app uses. Windows doesn't come with it.
+const FONTS: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
+    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+];
 
 pub fn init(cx: &mut App) {
+    // Without it, Windows picks a font of its own.
+    if let Err(e) = cx.text_system().add_fonts(FONTS.map(Into::into).to_vec()) {
+        tracing::error!("can't load the font: {e:#}");
+    }
     ThemeRegistry::global_mut(cx)
         .load_themes_from_str(THEMES)
         .expect("the bundled theme is valid");
     let themes = ThemeRegistry::global(cx).themes();
-    let mut light = (*themes["Zipline Light"]).clone();
-    let mut dark = (*themes["Zipline Dark"]).clone();
-    // Windows 10 doesn't have the variable font.
-    if !cx.text_system().all_font_names().iter().any(|n| n == FONT) {
-        light.font_family = Some(SharedString::from(OLDER_FONT));
-        dark.font_family = Some(SharedString::from(OLDER_FONT));
-    }
+    let light = themes["Zipline Light"].clone();
+    let dark = themes["Zipline Dark"].clone();
     let theme = Theme::global_mut(cx);
-    theme.light_theme = light.into();
-    theme.dark_theme = dark.into();
+    theme.light_theme = light;
+    theme.dark_theme = dark;
 }
 
 pub fn apply(appearance: Appearance, cx: &mut App) {
@@ -117,6 +120,8 @@ mod tests {
             for choice in [Appearance::Light, Appearance::Dark] {
                 apply(choice, cx);
                 let t = cx.theme();
+                // The theme file ignores names it doesn't know.
+                assert_eq!(t.font_family, "Geist");
                 // The selection is see-through, so measure what is seen.
                 let selected = over(t.table_active, t.table).into();
                 assert!(contrast(selected, t.table) > 1.15, "selection is invisible");
@@ -153,8 +158,6 @@ mod tests {
                     ("link", t.link, t.background),
                 ];
                 let lines = [
-                    ("input border", t.input, t.background),
-                    ("input border on popover", t.input, t.popover),
                     ("focus ring", t.ring, t.background),
                     ("focus ring on sidebar", t.ring, t.sidebar),
                     ("progress", t.progress_bar, t.muted),

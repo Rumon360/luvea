@@ -5,10 +5,9 @@
     {
       "name": "Zipline Light",
       "mode": "light",
-      "font_size": 14,
-      "font_family": "Segoe UI Variable Text",
+      "font.family": "Geist",
       "radius": 6,
-      "radius_lg": 8,
+      "radius.lg": 8,
       "colors": {
         "accent.background": "neutral-100",
         "accent.foreground": "neutral-900",
@@ -34,7 +33,7 @@
         "foreground": "neutral-950",
         "info.background": "cyan-500",
         "info.foreground": "neutral-50",
-        "input.border": "#8c8c8c",
+        "input.border": "#e0e0e0",
         "link": "#0a0a0a",
         "link.active": "#0a0a0a",
         "link.hover": "#404040",
@@ -115,10 +114,9 @@
     {
       "name": "Zipline Dark",
       "mode": "dark",
-      "font_size": 14,
-      "font_family": "Segoe UI Variable Text",
+      "font.family": "Geist",
       "radius": 6,
-      "radius_lg": 8,
+      "radius.lg": 8,
       "colors": {
         "accent.background": "neutral-800",
         "accent.foreground": "neutral-50",
@@ -145,7 +143,7 @@
         "foreground": "neutral-50",
         "info.background": "cyan-400",
         "info.foreground": "cyan-600",
-        "input.border": "#666666",
+        "input.border": "#303030",
         "link": "#fafafa",
         "link.active": "#d4d4d4",
         "link.hover": "#ffffff",
