@@ -1,0 +1,253 @@
+# Zipline: design
+
+Date: 2026-12-30
+Status: draft, awaiting approval
+
+Items marked **[call]** are the author's decisions, not something the owner asked for. They can be changed.
+
+## Intent
+
+Zipline is a modern alternative to Internet Download Manager (IDM) for Windows. The owner and their friends will use it first, and it will then be shared online for anyone to use.
+
+The owner asked for:
+
+- the way IDM works, studied and rebuilt
+- Rust and GPUI
+- a UI that looks like shadcn/ui, in both dark and light themes
+- fast, performant and lightweight
+
+## Goals for the first release (0.1)
+
+1. Download files faster than a browser by using several connections, split dynamically.
+2. Never lose progress: survive pauses, dropped networks, crashes and power loss.
+3. Catch downloads from Chrome and Edge without copying links by hand.
+4. Organise downloads with categories, queues, schedules and speed limits.
+5. Install in under a minute with no admin rights, and update safely.
+6. Meet the performance targets below.
+
+## Non-goals for 0.1
+
+These come later, each with its own design, in this order: Firefox extension, video capture (HLS/DASH and web players), site grabber.
+
+Also out of 0.1: FTP, torrents, download quotas (MB per hour), Kerberos/NTLM login, macOS and Linux, multiple UI languages, importing from IDM.
+
+## Anti-goals
+
+- No accounts, ads, telemetry or paid tier. Zipline only contacts servers the user downloads from, plus GitHub to check for updates.
+- No DRM circumvention, ever.
+- Never lose a download because Zipline was in the way. If a handoff fails, the browser keeps the download.
+- No copying of IDM's name, icons, artwork or code.
+
+## Constraints
+
+- Windows 10 (1809 or later) and Windows 11, x64. **[call]**
+- Free and open source under the MIT licence **[call on which licence]**, with releases on GitHub.
+- Built with stable Rust and the MSVC toolchain.
+- `gpui-kit` 1.2.0, which brings in GPUI 0.3.0 and `gpui-component`. Pin exact versions because these libraries release often.
+
+## Approaches considered
+
+| | Trade-off |
+|---|---|
+| **A. One app with its own engine (picked)** | One thing to install and update, with direct calls between UI and engine. Idles heavier than a bare service. |
+| B. Background service plus separate UI | Lowest idle memory, and UI crashes can't stop downloads. Two programs to keep in sync. |
+| C. UI over aria2 | Quickest. Depends on a separate program and gives less control over dynamic splitting. |
+
+The owner picked A. The engine is its own library with no UI dependency, so B stays possible if idle memory misses its target.
+
+## Structure
+
+One Cargo workspace:
+
+| Part | Kind | Job |
+|---|---|---|
+| `zipline-engine` | library | Downloads, segments, queues, schedules, limits, storage. No UI code. |
+| `zipline-ipc` | library | Message types and named-pipe transport shared by the app and helper. |
+| `zipline` | program | GPUI window, tray icon, notifications, settings, updater. Hosts the engine. |
+| `zipline-host` | program | Tiny native-messaging helper started by the browser. Passes messages to the app. |
+| `extension/` | Manifest V3 extension | One codebase for Chrome and Edge. |
+
+The engine runs on its own Tokio runtime, off the UI thread. The UI sends commands (add, pause, resume, remove, reorder, change settings) and receives events. Progress is sent as coalesced snapshots, at most 10 per second in total, so many fast downloads can't flood the UI. **[call]**
+
+Only one copy of the app runs. A second launch passes its arguments to the first, then exits.
+
+## Download engine
+
+### Starting a download
+
+1. Send a GET for the full range (`Range: bytes=0-`), following redirects. A 206 response with a valid total size means the server supports ranges. The same response becomes the first segment, so no request is wasted.
+2. A 200 response means one connection and no resume. The UI says "Can't be resumed" before the user pauses it.
+3. Pick the name from `Content-Disposition` (including `filename*`), then the browser's suggestion, then the final URL. Clean it for Windows: illegal characters, reserved names such as `CON`, trailing dots, path separators and over-long names.
+4. If the name is taken, add ` (1)`, ` (2)` and so on.
+
+Zipline requests `Accept-Encoding: identity`, since byte positions must refer to the real file.
+
+### Dynamic segmentation
+
+- Default 8 connections per download, adjustable from 1 to 32. **[call]**
+- Connections are added gradually, not all at once.
+- When a connection is free, find the segment with the most bytes left and split it at the midpoint of what remains. The free connection takes the second half. The original connection stops at the new boundary.
+- Don't split below 1 MiB remaining. **[call]**
+- Reuse open connections. Use HTTP/1.1 for segments, so each is a separate TCP connection; HTTP/2 would put them all on one.
+- If the server refuses extra connections (403, 429, 503, resets), keep the ones that work, lower the limit for that download and honour `Retry-After`.
+- Validate every range response: status 206, matching `Content-Range` start and matching total. A server that ignores the range must never corrupt the file.
+
+### Writing to disk
+
+- Segments write straight to their final position in one `name.ext.zipline` file next to the destination. There is no merge step, unlike IDM's final assembly.
+- Check free space first, then reserve the size with a sparse file.
+- On completion: verify that every byte range is present, flush, rename, then set the Mark of the Web (`Zone.Identifier`) so SmartScreen and antivirus treat it like a browser download.
+
+### Resume and recovery
+
+- State lives in SQLite in `%LOCALAPPDATA%\Zipline`.
+- Checkpoint once per second per active download, and on pause and exit. **[call]** Flush file data before recording it as saved, so a crash can only cause re-downloading, never a gap.
+- Resume with `If-Range`, using a strong ETag, or `Last-Modified` when there is none. If the file changed on the server, stop and ask whether to restart. Never mix two versions.
+- With neither validator, compare the total size only and carry on. **[call]**
+- Temporary failures (timeouts, resets, 5xx, DNS) retry with growing delays, up to 10 attempts without progress. **[call]** Losing the network pauses retries until it returns.
+- Permanent failures (404, 410, disk full, access denied) stop at once with a plain explanation.
+- On relaunch after a crash or reboot, downloads that were active resume by themselves.
+- **Refresh link:** when a link has expired (403, 410), the user can paste a new URL, or open the original page and click the download again. If the size and any validator match, progress is kept.
+
+### Limits, proxies and logins
+
+- Speed limits: one global and one optional per download, shared fairly between connections.
+- Proxy: Windows system proxy by default, or none, or manual HTTP/SOCKS5.
+- HTTP Basic login is prompted for when needed. Passwords and captured cookies are encrypted with Windows DPAPI. Cookies are deleted when the download completes or is removed.
+- TLS certificate errors fail the download. There is no "ignore" option.
+
+## Queues and scheduler
+
+- A download is either started now or added to a queue. There is one "Main" queue, and users can add more.
+- Each queue has: an order, a number of simultaneous downloads (default 3) **[call]**, an optional start time, stop time and days of the week, and an action when finished (nothing, sleep, shut down).
+- "Start now" downloads run immediately and don't count towards queue limits.
+- A failed item moves to the end of its queue. After three failed turns it is marked failed, so the queue can finish.
+- Sleep and shutdown show a 60-second cancellable countdown and never force other programs to close.
+- Schedules run only while Zipline is running, including in the tray. "Start with Windows" is offered when the first schedule is created. If the PC was asleep at the start time, the queue starts on wake if still inside its window.
+
+## Categories
+
+Compressed, Documents, Music, Programs, Video and Other. Each has file extensions and a folder under `Downloads`. Users can edit, add and remove them, except Other. The category is chosen by extension and can be changed when adding. Changing it later does not move a finished file. **[call]**
+
+## Browser integration
+
+### Flow
+
+1. The extension sees a new download through the `chrome.downloads` API.
+2. It checks the rules: enabled, not an excluded site, meets the minimum size (default 1 MB, unknown sizes allowed) **[call]**, and not a `blob:` or `data:` URL.
+3. It pauses the browser download and sends the final URL, referrer, suggested name, size, user agent and cookies for that URL to `zipline-host`.
+4. The helper passes this to Zipline through a named pipe, starting Zipline if needed.
+5. Zipline tests the link with those details and replies.
+   - **Accepted:** the extension cancels and removes the browser copy.
+   - **Rejected, or no reply in 10 seconds:** the extension resumes the browser download. A late acceptance is withdrawn, so the file never downloads twice.
+
+Step 5 handles downloads that came from a form submission or a one-time link. Chrome's download API doesn't expose the form data, so Zipline can't repeat such a request. The test must show a file with the same size, or the same type when the size is unknown. A web page returned instead of the expected file counts as a rejection.
+
+### Other features
+
+- Right-click a link: "Download with Zipline".
+- Right-click a page: "Download all links", which opens a list in Zipline to filter and tick.
+- Hold Alt while clicking to keep a download in the browser. **[call]**
+- The popup shows connection status, an on/off switch and "Exclude this site".
+- Incognito windows are off unless the user allows the extension there in the browser. Those downloads leave no history entry after they finish.
+
+### Security
+
+- The helper only accepts Zipline's own extension IDs. The pipe is limited to the current Windows user.
+- All incoming messages are untrusted: size limits, only `http` and `https`, and names cleaned again by the engine. The extension can't choose a folder or open a file.
+- By default a captured download shows the Add dialog. The user can turn this off to start immediately.
+- The extension needs access to all sites to read cookies for the download. The store listing and README must explain this plainly.
+
+## Interface
+
+Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin borders, small radius, restrained shadows and one accent colour. Theme choices are Light, Dark and System (default).
+
+```
++------------------------------------------------------------------------------+
+| Zipline                 [ Search downloads...    ]                   _  []  X |
++----------------+-------------------------------------------------------------+
+| [+ Add]        |  [Resume] [Pause] [Delete]        Limit: Off v    [Settings] |
+|                +-------------------------------------------------------------+
+| All         24 |  Name              Size     Progress        Speed     Left   |
+| Active       2 |  ubuntu.iso        5.8 GB   ######---- 62%  84 MB/s   26s    |
+| Finished    19 |  course.zip        1.2 GB   ##-------- 18%  12 MB/s   1m 22s |
+| Failed       1 |  report.pdf        4.1 MB   Finished                         |
+|                |  setup.exe         96 MB    Link expired   [Refresh link]    |
+| CATEGORIES     |                                                             |
+| Compressed   6 |                                                             |
+| Documents    9 +-------------------------------------------------------------+
+| Music        2 |  ubuntu.iso                                     8 connections|
+| Programs     4 |  [####-- | ###--- | #####- | ##---- | ... segment map]      |
+| Video        3 |  Speed graph    Save to: Downloads\Programs    Resumable    |
+|                |                                                             |
+| QUEUES         |                                                             |
+| Main         2 |                                                             |
++----------------+-------------------------------------------------------------+
+| 2 active   96 MB/s total                                                     |
++------------------------------------------------------------------------------+
+```
+
+- **List:** virtualised, with sortable and resizable columns and multi-select. The right-click menu has open, open folder, pause, resume, copy link, refresh link, move to queue, limit speed and delete.
+- **Details panel:** opens on selection and can be closed. Shows the live segment map, speed graph, link, folder and errors.
+- **Add dialog:** one or more links, name, category, folder, and "Start now" or "Add to queue". A valid link on the clipboard is filled in.
+- **Delete:** removes the entry, with a separate unticked choice to also move the file to the Recycle Bin.
+- **Duplicate link:** offers to show the existing one, download again or cancel.
+- **Settings:** General, Downloads, Categories, Queues, Browser, Network and About.
+- **First run:** two steps: choose the folder, then install the browser extension. Both can be skipped.
+- **Tray:** closing the window keeps Zipline running, explained once by a notification. The menu has open, pause all, resume all, limit speed and quit. Quit saves progress first.
+- **Notifications:** finished and failed, using Windows notifications, with open and open folder.
+- **Keyboard and accessibility:** every action works by keyboard, focus is visible, status is never shown by colour alone, and both themes meet WCAG AA contrast.
+- **Empty and error states:** each says what happened and offers the next step.
+
+Closing the window destroys it and frees its graphics memory. The app must keep running without a window (GPUI's explicit quit mode).
+
+## Performance targets
+
+Measured on a release build on the owner's PC (i5-12400, 16 GB). **[call on all numbers]**
+
+| Measure | Target |
+|---|---|
+| Installer size | under 25 MB |
+| Launch to usable window | under 1 second |
+| Memory, window closed and idle | under 60 MB |
+| Memory, window open with 1,000 entries | under 200 MB |
+| CPU when idle | about 0% (no polling redraws) |
+| Speed from a local test server | at least 2 Gbit/s, using under one CPU core |
+| Scrolling 10,000 entries | 60 frames per second or better |
+
+These are goals to test, not facts. Measure an empty GPUI window early. If a memory target can't be met, report the real number to the owner before changing the structure.
+
+## Installing and updating
+
+- Per-user installer that needs no admin rights. It adds shortcuts, the uninstaller and the browser helper's registry entries for Chrome and Edge.
+- Uninstall removes all of those and asks whether to delete history and settings. It never deletes downloaded files.
+- Zipline checks GitHub Releases once a day, which can be turned off. It shows what's new and installs only when the user agrees. Update files must carry a valid signature from the project's own key, checked against a public key built into the app.
+- The first builds have no Windows code-signing certificate, so SmartScreen may warn. The README says so. Signing should be arranged before promoting it widely.
+- The extension is loaded unpacked during development. Publishing to the Chrome and Edge stores needs the owner's developer accounts. Use a fixed extension key so its ID stays stable.
+
+## Privacy
+
+Everything stays on the PC. Logs are local, rotated, and leave out cookies, passwords and the query part of URLs. There is no automatic crash reporting.
+
+## Testing
+
+- **Engine:** unit tests for splitting, naming and scheduling. Property tests check that random splits, failures and resumes always produce a complete file with no gaps.
+- **Fault server:** a local test server that drops connections, ignores ranges, lies about size, changes the file midway, throttles, limits connections and expires links. Every completed test download is compared by SHA-256.
+- **Crash test:** kill the process at random moments, relaunch, and compare the final file.
+- **Extension:** automated tests for the rules and handoff, including app missing, slow reply and form downloads. A manual checklist covers real Chrome and Edge.
+- **UI:** view-model tests, plus screenshots of each screen in both themes.
+- **Performance:** a repeatable script for the targets above.
+
+## Build order
+
+Each step is usable or testable alone, with a commit for each meaningful change.
+
+1. Engine with a small command-line test program.
+2. App: list, add, details, tray, themes and settings.
+3. Queues, scheduler, categories and limits.
+4. Browser extension and helper.
+5. Installer, updater, README and release 0.1.
+
+## Left to the builder
+
+HTTP library, SQLite library, tray library, installer tool, exact database layout, internal module boundaries, icon set, exact spacing, and the accent colour (start with shadcn's neutral default).
