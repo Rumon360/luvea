@@ -16,7 +16,7 @@ The owner asked for:
 - a UI that looks like shadcn/ui, in both dark and light themes
 - fast, performant and lightweight
 - Lucide icons
-- UI work that follows the owner's design skills in `.agents/skills`
+- UI work that follows the design rules under "UI rules" below
 
 ## Goals for the first release (0.1)
 
@@ -220,14 +220,14 @@ Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin bor
 
 ### UI rules
 
-The skills in `.agents/skills` are the standard for all UI work: `better-layout`, `better-writing`, `better-typography`, `better-colors`, `better-ui`, `better-motion` and `better-accessibility`. Read the relevant one before building a screen. They are written for the web, so apply the rule and translate the CSS into GPUI. The choices they lead to here:
+These rules are the standard for all UI work. They were drawn from web design guidance, so they are already translated for GPUI:
 
 - **Layout:** group with space before lines, with the gap between groups at least twice the gap inside one. "Add" is the only filled button in the main view. The name column shrinks first and shortens with an ellipsis; the full name is in a tooltip and the details panel. Icons, sizes and speeds never shrink. Minimum window is 720 × 480, and below about 960 wide the sidebar collapses to icons with tooltips. **[call]**
 - **Type:** Segoe UI Variable, falling back to Segoe UI. 14px for the interface, 13px for captions, never below 12px. Weights 400, 500 and 600 only. Tabular numbers for size, speed, percentage and time left, so columns don't jitter. **[call]**
 - **Colour:** one neutral ramp, one accent and only the status colours in use, always through named theme tokens. One colour has one meaning. Statuses are soft pills with a Lucide icon and text: green finished, red failed, amber needs attention, grey paused or queued.
 - **Surfaces:** nested corners use inner radius plus padding. Borders mark structure and shadows mark floating layers.
 - **Icons:** Lucide only, 16px beside text, coloured by the current text colour. Stroke is 1.5px rendered beside regular text and 2px beside medium or semibold.
-- **Motion:** rows, tabs, hovers and the right-click menu change instantly. Dialogs enter in 350ms and leave in 150ms, both easing out. Progress moves without bounce. GPUI 0.3 can only scale SVGs, so buttons show a pressed colour, not the skill's 0.96 scale. Follow the Windows "Animation effects" setting. Switching theme is instant.
+- **Motion:** rows, tabs, hovers and the right-click menu change instantly. Dialogs enter in 350ms and leave in 150ms, both easing out. Progress moves without bounce. GPUI 0.3 can only scale SVGs, so buttons show a pressed colour. Follow the Windows "Animation effects" setting. Switching theme is instant.
 - **Words:** sentence case, buttons start with a verb, and settings describe what happens when on. Errors say what happened and how to fix it. No "Are you sure?" and no bare "OK". An action keeps one name everywhere.
 - **Access:** controls are at least 24 × 24px, aiming for 32px here because the list is dense. Tab moves between areas and arrows within them, Escape closes, and focus returns to where it started. Reordering a queue also works with buttons. Notifications inside the app with an action or error stay until dismissed.
 
@@ -241,7 +241,7 @@ The skills in `.agents/skills` are the standard for all UI work: `better-layout`
 | Input border on background | 1.26 | 1.48 | 3 |
 | Focus ring on background | 2.52 | 4.18 | 3 |
 
-**Checking:** each finished screen is captured in both themes at minimum, default and wide sizes and at 100% and 200% Windows scaling, then reviewed with `better-interface`. An automated test measures every text, border and focus pair in both themes. `viewport-audit` needs a web browser, so it applies only to the extension's popup.
+**Checking:** each finished screen is captured in both themes at minimum, default and wide sizes and at 100% and 200% Windows scaling, then checked against these rules. An automated test measures every text, border and focus pair in both themes.
 
 Closing the window destroys it and frees its graphics memory. The app must keep running without a window (GPUI's explicit quit mode).
 
