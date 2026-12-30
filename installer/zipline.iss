@@ -16,9 +16,9 @@ PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Zipline
 DisableDirPage=auto
 DisableProgramGroupPage=yes
+; Both use 32-bit install mode, so either can replace or remove the other.
 #if Arch == "x64"
 ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
 #else
 ArchitecturesAllowed=x86compatible
 #endif
