@@ -506,11 +506,15 @@ async fn waits_as_long_as_the_server_asks() {
     // others finish and look for more work.
     new.connections = Some(3);
     let id = e.add(new).unwrap();
-    until(&e, id, |i| i.connections == 3).await;
+    until(&e, id, |i| i.connections == 3 && i.received > MB as u64).await;
     // Running segments still finish, and each frees a connection.
     s.change(|b| b.status = Some(503));
-    until(&e, id, |i| i.connections == 0 && s.refused() > 0).await;
-    assert_eq!(s.refused(), 1);
+    until(&e, id, |_| s.refused() > 0).await;
+    // Requests already on their way may be refused too, but no new ones.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let refused = s.refused();
+    until(&e, id, |i| i.connections == 0).await;
+    assert_eq!(s.refused(), refused);
     s.change(|b| b.status = None);
     assert_file(&settled(&e, id).await, &content);
 }
