@@ -1,4 +1,5 @@
-# Pushing a tag such as v0.1.0 builds both installers and publishes them.
+# Pushing a tag such as v0.1.0 builds both installers.
+# publish.yml then puts them on the release.
 name: Release
 on:
   push:
@@ -29,24 +30,3 @@ jobs:
           name: ${{ matrix.arch }}
           path: target/installer/*.exe
           if-no-files-found: error
-
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          path: files
-          merge-multiple: true
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd files
-          sha256sum *.exe > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" * --verify-tag \
-            --title "Zipline ${GITHUB_REF_NAME#v}" \
-            --notes-file "../docs/releases/${GITHUB_REF_NAME#v}.md"

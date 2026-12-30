@@ -1,0 +1,41 @@
+# Puts the installers built by the Release workflow on the GitHub release.
+# Adds them to the release if it already exists, and creates it if not.
+name: Publish
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Publish
+        run: |
+          version="${TAG#v}"
+          cd files
+          # Each is uploaded only after that version's tests pass.
+          test -f "Zipline-$version-x64-setup.exe"
+          test -f "Zipline-$version-x86-setup.exe"
+          sha256sum *.exe > SHA256SUMS.txt
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+          else
+            gh release create "$TAG" * --verify-tag --title "Zipline $version" \
+              --notes-file "../docs/releases/$version.md"
+          fi
