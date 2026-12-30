@@ -5,7 +5,7 @@ use crate::{model::Status, settings::Appearance};
 use gpui_kit::{
     App, Hsla, SharedString, WindowAppearance,
     component::{ActiveTheme as _, Theme, ThemeMode, ThemeRegistry},
-    hsla, rgb,
+    rgb,
 };
 
 const THEMES: &str = include_str!("../assets/theme.json");
@@ -38,7 +38,11 @@ pub fn apply(appearance: Appearance, cx: &mut App) {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ),
     };
-    let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
     Theme::change(mode, None, cx);
 }
 
@@ -70,10 +74,6 @@ fn pill_colors(status: Status, dark: bool) -> Pill {
         text: rgb(text).into(),
         fill: rgb(fill).into(),
     }
-}
-
-pub fn clear() -> Hsla {
-    hsla(0., 0., 0., 0.)
 }
 
 #[cfg(test)]
@@ -117,6 +117,9 @@ mod tests {
             for choice in [Appearance::Light, Appearance::Dark] {
                 apply(choice, cx);
                 let t = cx.theme();
+                // The selection is see-through, so measure what is seen.
+                let selected = over(t.table_active, t.table).into();
+                assert!(contrast(selected, t.table) > 1.15, "selection is invisible");
                 assert_eq!(t.mode.is_dark(), choice == Appearance::Dark);
                 let text = [
                     ("text", t.foreground, t.background),
@@ -127,7 +130,11 @@ mod tests {
                         t.sidebar_accent,
                     ),
                     ("muted on sidebar", t.muted_foreground, t.sidebar),
-                    ("muted on selected item", t.muted_foreground, t.sidebar_accent),
+                    (
+                        "muted on selected item",
+                        t.muted_foreground,
+                        t.sidebar_accent,
+                    ),
                     ("muted", t.muted_foreground, t.background),
                     ("muted on muted", t.muted_foreground, t.muted),
                     ("muted on title bar", t.muted_foreground, t.title_bar),
@@ -135,7 +142,8 @@ mod tests {
                     ("table heading", t.table_head_foreground, t.table_head),
                     ("text on hovered row", t.foreground, t.table_hover),
                     ("muted on hovered row", t.muted_foreground, t.table_hover),
-                    ("muted on selected row", t.muted_foreground, t.table_active),
+                    ("text on selected row", t.foreground, selected),
+                    ("muted on selected row", t.muted_foreground, selected),
                     ("popover", t.popover_foreground, t.popover),
                     ("primary button", t.primary_foreground, t.primary),
                     ("secondary button", t.secondary_foreground, t.secondary),

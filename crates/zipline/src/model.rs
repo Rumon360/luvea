@@ -186,9 +186,9 @@ impl Sort {
         let flip = |o: Ordering| if self.descending { o.reverse() } else { o };
         let main = match self.by {
             SortBy::Added => flip((a.added, a.id).cmp(&(b.added, b.id))),
-            SortBy::Name => flip(
-                (display_name(a).to_lowercase()).cmp(&display_name(b).to_lowercase()),
-            ),
+            SortBy::Name => {
+                flip((display_name(a).to_lowercase()).cmp(&display_name(b).to_lowercase()))
+            }
             SortBy::Size => known(a.total, b.total, self.descending),
             SortBy::Progress => flip(progress(a).total_cmp(&progress(b))),
             SortBy::Speed => flip(a.speed.cmp(&b.speed)),
@@ -304,7 +304,10 @@ pub(crate) mod tests {
         let show = |f, s| names(&all, visible(&all, f, s, Sort::default()));
         assert_eq!(show(Filter::All, ""), ["noext", "song.mp3", "Report.PDF"]);
         assert_eq!(show(Filter::Active, ""), ["song.mp3"]);
-        assert_eq!(show(Filter::Category(Category::Documents), ""), ["Report.PDF"]);
+        assert_eq!(
+            show(Filter::Category(Category::Documents), ""),
+            ["Report.PDF"]
+        );
         assert_eq!(show(Filter::Category(Category::Other), ""), ["noext"]);
         assert_eq!(show(Filter::All, "  pdf report "), ["Report.PDF"]);
         assert_eq!(show(Filter::Active, "report"), [""; 0]);

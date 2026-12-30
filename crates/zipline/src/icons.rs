@@ -49,8 +49,13 @@ pub struct ZiplineAssets;
 
 impl AssetSource for ZiplineAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        let Some(svg) = Extra.load(path)?.or(Assets.load(path)?) else {
-            return Ok(None);
+        // `Assets` fails for names it doesn't have, so it goes second.
+        let svg = match Extra.load(path)? {
+            Some(svg) => svg,
+            None => match Assets.load(path)? {
+                Some(svg) => svg,
+                None => return Ok(None),
+            },
         };
         // Lucide draws 2px lines on a 24px grid, which is a thin 1.33px at
         // the 16px used here. 2.25 gives the 1.5px that suits the text.
@@ -67,5 +72,21 @@ impl AssetSource for ZiplineAssets {
         let mut all = Extra.list(path)?;
         all.extend(Assets.list(path)?);
         Ok(all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::assets::IconNamed as _;
+
+    #[test]
+    fn finds_our_icons_and_the_components_icons() {
+        for path in Extra.list("icons/").unwrap() {
+            let svg = ZiplineAssets.load(&path).unwrap().expect("bundled");
+            assert!(String::from_utf8_lossy(&svg).contains("stroke-width=\"2.25\""));
+        }
+        let check = gpui_kit::component::IconName::Check.path();
+        assert!(ZiplineAssets.load(&check).unwrap().is_some());
     }
 }
