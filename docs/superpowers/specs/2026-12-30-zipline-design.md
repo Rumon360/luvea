@@ -16,6 +16,7 @@ The owner asked for:
 - a UI that looks like shadcn/ui, in both dark and light themes
 - fast, performant and lightweight
 - Lucide icons
+- UI work that follows the owner's design skills in `.agents/skills`
 
 ## Goals for the first release (0.1)
 
@@ -157,7 +158,7 @@ The link test handles downloads that came from a form submission or a one-time l
 - Right-click a link: "Download with Zipline".
 - Right-click a page: "Download all links", which opens a list in Zipline to filter and tick.
 - Hold Alt while clicking to keep a download in the browser. **[call]**
-- The popup shows connection status, an on/off switch and "Exclude this site".
+- The popup shows connection status, an on/off switch and "Exclude this site". It uses the same colours, type and icons as the app.
 - Incognito windows are off unless the user allows the extension there in the browser. Those downloads leave no history entry after they finish.
 
 ### Security
@@ -173,33 +174,34 @@ Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin bor
 
 ```
 +------------------------------------------------------------------------------+
-| Zipline                 [ Search downloads...    ]                   _  []  X |
+| Zipline                 [ Search downloads       ]                   _  []  X |
 +----------------+-------------------------------------------------------------+
-| [+ Add]        |  [Resume] [Pause] [Delete]        Limit: Off v    [Settings] |
+| [+ Add]        |  [Resume] [Pause] [Remove]        Limit: Off v    [Settings] |
 |                +-------------------------------------------------------------+
 | All         24 |  Name              Size     Progress        Speed     Left   |
 | Active       2 |  ubuntu.iso        5.8 GB   ######---- 62%  84 MB/s   26s    |
 | Finished    19 |  course.zip        1.2 GB   ##-------- 18%  12 MB/s   1m 22s |
 | Failed       1 |  report.pdf        4.1 MB   Finished                         |
 |                |  setup.exe         96 MB    Link expired   [Refresh link]    |
-| CATEGORIES     |                                                             |
+| Categories     |                                                             |
 | Compressed   6 |                                                             |
 | Documents    9 +-------------------------------------------------------------+
 | Music        2 |  ubuntu.iso                                     8 connections|
-| Programs     4 |  [####-- | ###--- | #####- | ##---- | ... segment map]      |
+| Programs     4 |  [####-- | ###--- | #####- | ##---- | …   segment map]      |
 | Video        3 |  Speed graph    Save to: Downloads\Programs    Resumable    |
 |                |                                                             |
-| QUEUES         |                                                             |
+| Queues         |                                                             |
 | Main         2 |                                                             |
 +----------------+-------------------------------------------------------------+
 | 2 active   96 MB/s total                                                     |
 +------------------------------------------------------------------------------+
 ```
 
-- **List:** virtualised, with sortable and resizable columns and multi-select. The right-click menu has open, open folder, pause, resume, copy link, refresh link, move to queue, limit speed and delete.
+- **List:** virtualised, with sortable and resizable columns and multi-select. The right-click menu has open, open folder, pause, resume, copy link, refresh link, move to queue, limit speed, remove from list and delete file.
 - **Details panel:** opens on selection and can be closed. Shows the live segment map, speed graph, link, folder and errors.
 - **Add dialog:** one or more links, name, category, folder, and "Start now" or "Add to queue". A valid link on the clipboard is filled in.
-- **Delete:** removes the entry, with a separate unticked choice to also move the file to the Recycle Bin.
+- **Remove from list:** takes the entry out at once and shows "Removed from list. Undo". The file stays. An unfinished download asks first, because its partial data is deleted.
+- **Delete file:** a separate action that names the file or the count, asks first, and moves it to the Recycle Bin.
 - **Duplicate link:** offers to show the existing one, download again or cancel.
 - **Settings:** General, Downloads, Categories, Queues, Browser, Network and About.
 - **First run:** two steps: choose the folder, then install the browser extension. Both can be skipped.
@@ -207,6 +209,31 @@ Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin bor
 - **Notifications:** finished and failed, using Windows notifications, with open and open folder.
 - **Keyboard and accessibility:** every action works by keyboard, focus is visible, status is never shown by colour alone, and both themes meet WCAG AA contrast.
 - **Empty and error states:** each says what happened and offers the next step.
+
+### UI rules
+
+The skills in `.agents/skills` are the standard for all UI work: `better-layout`, `better-writing`, `better-typography`, `better-colors`, `better-ui`, `better-motion` and `better-accessibility`. Read the relevant one before building a screen. They are written for the web, so apply the rule and translate the CSS into GPUI. The choices they lead to here:
+
+- **Layout:** group with space before lines, with the gap between groups at least twice the gap inside one. "Add" is the only filled button in the main view. The name column shrinks first and shortens with an ellipsis; the full name is in a tooltip and the details panel. Icons, sizes and speeds never shrink. Minimum window is 720 × 480, and below about 960 wide the sidebar collapses to icons with tooltips. **[call]**
+- **Type:** Segoe UI Variable, falling back to Segoe UI. 14px for the interface, 13px for captions, never below 12px. Weights 400, 500 and 600 only. Tabular numbers for size, speed, percentage and time left, so columns don't jitter. **[call]**
+- **Colour:** one neutral ramp, one accent and only the status colours in use, always through named theme tokens. One colour has one meaning. Statuses are soft pills with a Lucide icon and text: green finished, red failed, amber needs attention, grey paused or queued.
+- **Surfaces:** nested corners use inner radius plus padding. Borders mark structure and shadows mark floating layers.
+- **Icons:** Lucide only, 16px beside text, coloured by the current text colour. Stroke is 1.5px rendered beside regular text and 2px beside medium or semibold.
+- **Motion:** rows, tabs, hovers and the right-click menu change instantly. Dialogs enter in 350ms and leave in 150ms, both easing out. Progress moves without bounce. GPUI 0.3 can only scale SVGs, so buttons show a pressed colour, not the skill's 0.96 scale. Follow the Windows "Animation effects" setting. Switching theme is instant.
+- **Words:** sentence case, buttons start with a verb, and settings describe what happens when on. Errors say what happened and how to fix it. No "Are you sure?" and no bare "OK". An action keeps one name everywhere.
+- **Access:** controls are at least 24 × 24px, aiming for 32px here because the list is dense. Tab moves between areas and arrows within them, Escape closes, and focus returns to where it started. Reordering a queue also works with buttons. Notifications inside the app with an action or error stay until dismissed.
+
+**Theme fixes needed.** The stock `gpui-component` theme misses its contrast targets in these measured pairs. Zipline ships its own light and dark theme files that correct them and still look like shadcn:
+
+| Pair | Light | Dark | Needs |
+|---|---|---|---|
+| Danger button text | 3.61 | 1.75 | 4.5 |
+| Success text on its fill | 2.18 | 1.89 | 4.5 |
+| Muted text on muted background | 4.35 | 6.00 | 4.5 |
+| Input border on background | 1.26 | 1.48 | 3 |
+| Focus ring on background | 2.52 | 4.18 | 3 |
+
+**Checking:** each finished screen is captured in both themes at minimum, default and wide sizes and at 100% and 200% Windows scaling, then reviewed with `better-interface`. An automated test measures every text, border and focus pair in both themes. `viewport-audit` needs a web browser, so it applies only to the extension's popup.
 
 Closing the window destroys it and frees its graphics memory. The app must keep running without a window (GPUI's explicit quit mode).
 
