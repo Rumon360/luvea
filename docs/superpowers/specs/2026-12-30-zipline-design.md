@@ -7,7 +7,7 @@ Items marked **[call]** are the author's decisions, not something the owner aske
 
 ## Intent
 
-Zipline is a modern alternative to Internet Download Manager (IDM) for Windows. The owner and their friends will use it first, and it will then be shared online for anyone to use.
+Zipline is a modern alternative to Internet Download Manager (IDM) for Windows. The owner and their friends will use it first, and it will then be shared online for anyone to use. It is a Windows app released only through GitHub. A Linux version may follow later.
 
 The owner asked for:
 
@@ -22,7 +22,7 @@ The owner asked for:
 
 1. Download files faster than a browser by using several connections, split dynamically.
 2. Never lose progress: survive pauses, dropped networks, crashes and power loss.
-3. Catch downloads from Chrome and Edge without copying links by hand.
+3. Catch downloads from Chrome and Edge without copying links by hand, using an optional extension. The app is fully usable without it.
 4. Organise downloads with categories, queues, schedules and speed limits.
 5. Install in under a minute with no admin rights, and update safely.
 6. Meet the performance targets below.
@@ -31,7 +31,7 @@ The owner asked for:
 
 These come later, each with its own design, in this order: Firefox extension, video capture (HLS/DASH and web players), site grabber.
 
-Also out of 0.1: FTP, torrents, download quotas (MB per hour), Kerberos/NTLM login, macOS and Linux, multiple UI languages, importing from IDM.
+Also out of 0.1: FTP, torrents, download quotas (MB per hour), Kerberos/NTLM login, browser store listings, macOS and Linux, multiple UI languages, importing from IDM.
 
 ## Anti-goals
 
@@ -44,6 +44,7 @@ Also out of 0.1: FTP, torrents, download quotas (MB per hour), Kerberos/NTLM log
 
 - Windows 10 (1809 or later) and Windows 11, x64. **[call]**
 - Free and open source under the MIT licence **[call on which licence]**, with releases on GitHub.
+- Keep Windows-only code (tray, DPAPI, registry, named pipes, Mark of the Web, sleep and shutdown) in separate modules behind small interfaces, so Linux is possible later. Don't build or test for Linux now. **[call]**
 - Built with stable Rust and the MSVC toolchain.
 - `gpui-kit` 1.2.0, which brings in GPUI 0.3.0 and `gpui-component`. Pin exact versions because these libraries release often.
 
@@ -161,12 +162,19 @@ The link test handles downloads that came from a form submission or a one-time l
 - The popup shows connection status, an on/off switch and "Exclude this site". It uses the same colours, type and icons as the app.
 - Incognito windows are off unless the user allows the extension there in the browser. Those downloads leave no history entry after they finish.
 
+### Installing the extension
+
+- The installer puts the extension in a folder beside the app. The user turns on developer mode in the browser and loads that folder once. Settings has a short illustrated guide with buttons to copy the folder path and the browser's extensions-page address.
+- Updating Zipline updates that folder. When the versions differ, the extension reloads itself.
+- Zipline shows whether the extension is connected.
+- **Without the extension:** paste a link, drag one into the window, or turn on "Watch the clipboard for download links", which is off by default. It only reacts to links ending in a file type from the categories. **[call]**
+
 ### Security
 
-- The helper only accepts Zipline's own extension IDs. Chrome and Edge may assign different IDs, so both are listed. The pipe is limited to the current Windows user.
+- The helper only accepts Zipline's own extension IDs. A fixed key in the extension's manifest gives it the same ID in Chrome and Edge. The pipe is limited to the current Windows user.
 - All incoming messages are untrusted: size limits, only `http` and `https`, and names cleaned again by the engine. The extension can't choose a folder or open a file.
 - By default a captured download shows the Add dialog. The user can turn this off to start immediately.
-- The extension needs access to all sites to read cookies for the download. The store listing and README must explain this plainly.
+- The extension needs access to all sites to read cookies for the download. The README and setup guide must explain this plainly.
 
 ## Interface
 
@@ -204,7 +212,7 @@ Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin bor
 - **Delete file:** a separate action that names the file or the count, asks first, and moves it to the Recycle Bin.
 - **Duplicate link:** offers to show the existing one, download again or cancel.
 - **Settings:** General, Downloads, Categories, Queues, Browser, Network and About.
-- **First run:** two steps: choose the folder, then install the browser extension. Both can be skipped.
+- **First run:** two steps: choose the folder, then optionally set up the browser extension. Both can be skipped.
 - **Tray:** closing the window keeps Zipline running, explained once by a notification. The menu has open, pause all, resume all, limit speed and quit. Quit saves progress first.
 - **Notifications:** finished and failed, using Windows notifications, with open and open folder.
 - **Keyboard and accessibility:** every action works by keyboard, focus is visible, status is never shown by colour alone, and both themes meet WCAG AA contrast.
@@ -259,7 +267,7 @@ These are goals to test, not facts. Measure an empty GPUI window early. If a mem
 - Uninstall removes all of those and asks whether to delete history and settings. It never deletes downloaded files.
 - Zipline checks GitHub Releases once a day, which can be turned off. It shows what's new and installs only when the user agrees. Update files must carry a valid signature from the project's own key, checked against a public key built into the app.
 - The first builds have no Windows code-signing certificate, so SmartScreen may warn. The README says so. SignPath Foundation offers free signing to open-source projects at its discretion, but requires an existing release, so apply after 0.1. **[call]**
-- The extension is loaded unpacked during development. Publishing to the Chrome and Edge stores needs the owner's developer accounts. Use a fixed extension key so its ID stays stable.
+- There are no browser store listings. The extension ships with the app as described above.
 
 ## Privacy
 
