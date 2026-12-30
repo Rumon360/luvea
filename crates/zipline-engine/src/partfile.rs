@@ -9,6 +9,7 @@ use std::{
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use url::Url;
 
@@ -17,9 +18,18 @@ const FAT32_LIMIT: u64 = u32::MAX as u64;
 
 #[derive(Debug)]
 pub struct PartFile {
-    file: File,
+    file: Arc<File>,
     dir: PathBuf,
     name: String,
+}
+
+/// Writes anywhere in the file. Safe to use from many threads at once.
+pub struct Writer(Arc<File>);
+
+impl Writer {
+    pub fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
+        platform::write_at(&self.0, offset, data)
+    }
 }
 
 pub fn part_path(dir: &Path, name: &str) -> PathBuf {
@@ -62,7 +72,7 @@ impl PartFile {
                         file.set_len(total)?;
                     }
                     return Ok(Self {
-                        file,
+                        file: Arc::new(file),
                         dir: dir.to_owned(),
                         name,
                     });
@@ -89,7 +99,7 @@ impl PartFile {
             ));
         }
         Ok(Self {
-            file,
+            file: Arc::new(file),
             dir: dir.to_owned(),
             name: name.to_owned(),
         })
@@ -99,8 +109,9 @@ impl PartFile {
         &self.name
     }
 
-    pub fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
-        platform::write_at(&self.file, offset, data)
+    /// A handle for writing from another thread.
+    pub fn writer(&self) -> Writer {
+        Writer(self.file.clone())
     }
 
     pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
@@ -109,11 +120,6 @@ impl PartFile {
 
     pub fn sync(&self) -> io::Result<()> {
         self.file.sync_data()
-    }
-
-    /// Empties the file so a download can start over.
-    pub fn clear(&self) -> io::Result<()> {
-        self.file.set_len(0)
     }
 
     /// Moves the file to its final name and returns that name. An existing
@@ -182,8 +188,8 @@ mod tests {
     fn writes_in_any_order_then_finishes_marked() {
         let d = tempfile::tempdir().unwrap();
         let f = PartFile::create(d.path(), "a.bin", Some(6)).unwrap();
-        f.write_at(3, b"def").unwrap();
-        f.write_at(0, b"abc").unwrap();
+        f.writer().write_at(3, b"def").unwrap();
+        f.writer().write_at(0, b"abc").unwrap();
         assert_eq!(f.finish(&url()).unwrap(), "a.bin");
         let path = d.path().join("a.bin");
         assert_eq!(std::fs::read(&path).unwrap(), b"abcdef");
@@ -200,7 +206,7 @@ mod tests {
     fn finishing_never_replaces_a_file() {
         let d = tempfile::tempdir().unwrap();
         let f = PartFile::create(d.path(), "a.bin", Some(3)).unwrap();
-        f.write_at(0, b"new").unwrap();
+        f.writer().write_at(0, b"new").unwrap();
         std::fs::write(d.path().join("a.bin"), "mine").unwrap();
         assert_eq!(f.finish(&url()).unwrap(), "a (1).bin");
         assert_eq!(std::fs::read(d.path().join("a.bin")).unwrap(), b"mine");

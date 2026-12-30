@@ -267,7 +267,11 @@ async fn a_new_link_continues_an_expired_one() {
     let info = settled(&e, id).await;
     assert_eq!(info.name.as_deref(), Some("file.bin"));
     assert_file(&info, &content);
-    assert!(!s.requests()[before..].iter().any(|r| r.contains("bytes=0-")));
+    assert!(
+        !s.requests()[before..]
+            .iter()
+            .any(|r| r.contains("bytes=0-"))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

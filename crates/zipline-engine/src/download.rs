@@ -29,8 +29,8 @@ use url::Url;
 
 /// Bytes collected before each write. Larger writes cost less CPU.
 const WRITE_SIZE: usize = 512 * 1024;
-/// Slow connections still write at least this often.
-const WRITE_EVERY: Duration = Duration::from_secs(1);
+/// Slow connections still write this often, so each save has something new.
+const WRITE_EVERY: Duration = Duration::from_millis(250);
 /// Re-read before a resume point when the server offers no validator.
 const OVERLAP: u64 = 64 * 1024;
 /// Stands in for "unknown". Far beyond any file, and safe to add to.
@@ -166,12 +166,10 @@ impl Job {
             self.wait_until_online().await?;
             let outcome = match self.prepare().await {
                 Ok(Ready::AlreadyFinished(name, total)) => return Ok((name, total)),
-                Ok(Ready::Transfer(shared, first)) => {
-                    match self.transfer(&shared, first).await {
-                        Ok(()) => return finish(shared).await.map_err(Stop::Failed),
-                        Err(e) => e,
-                    }
-                }
+                Ok(Ready::Transfer(shared, first)) => match self.transfer(&shared, first).await {
+                    Ok(()) => return finish(shared).await.map_err(Stop::Failed),
+                    Err(e) => e,
+                },
                 Err(e) => e,
             };
             let Stop::StartOver(rejection) = outcome else {
@@ -313,7 +311,11 @@ impl Job {
     }
 
     /// Moves all bytes. Saves positions on every way out.
-    async fn transfer(&mut self, shared: &Arc<Shared>, first: Option<Response>) -> Result<(), Stop> {
+    async fn transfer(
+        &mut self,
+        shared: &Arc<Shared>,
+        first: Option<Response>,
+    ) -> Result<(), Stop> {
         // Also stops the workers when one of them hits something fatal.
         let stop = self.cancel.child_token();
         let saver = tokio::spawn(save_regularly(
@@ -397,7 +399,11 @@ impl Job {
                 return Err(Stop::StartOver(rejection));
             }
 
-            let Rejection { failure, refused, retry_after } = rejection;
+            let Rejection {
+                failure,
+                refused,
+                retry_after,
+            } = rejection;
             let wire = live.wire.load(Relaxed);
             if std::mem::replace(&mut seen, wire) != wire {
                 failures = 0;
@@ -405,8 +411,10 @@ impl Job {
             if online {
                 failures += 1;
             }
-            let link_problem =
-                matches!(failure.kind, FailureKind::LinkExpired | FailureKind::NotFound);
+            let link_problem = matches!(
+                failure.kind,
+                FailureKind::LinkExpired | FailureKind::NotFound
+            );
             if !link_problem && failure.kind != FailureKind::Temporary {
                 return Err(failure.into());
             }
@@ -556,7 +564,14 @@ impl Shared {
             let if_range = self.if_range.load(Relaxed);
             let answer = timeout(
                 self.silence,
-                http::range(&self.client, &self.target, &url, (pos, end), &expect, if_range),
+                http::range(
+                    &self.client,
+                    &self.target,
+                    &url,
+                    (pos, end),
+                    &expect,
+                    if_range,
+                ),
             )
             .await
             .unwrap_or_else(|_| Err(silent().into()))?;
@@ -590,7 +605,8 @@ impl Shared {
             if finished {
                 break Ok(());
             }
-            if buffer.len() >= WRITE_SIZE || (!buffer.is_empty() && written.elapsed() >= WRITE_EVERY)
+            if buffer.len() >= WRITE_SIZE
+                || (!buffer.is_empty() && written.elapsed() >= WRITE_EVERY)
             {
                 self.write(id, &mut at, &mut buffer).await?;
                 written = Instant::now();
@@ -638,7 +654,7 @@ impl Shared {
 
     async fn write(&self, id: usize, at: &mut u64, buffer: &mut Vec<u8>) -> Result<(), Failure> {
         let data = std::mem::take(buffer);
-        let file = self.file.share();
+        let file = self.file.writer();
         let offset = *at;
         let (mut data, result) = blocking(move || {
             let r = file.write_at(offset, &data);

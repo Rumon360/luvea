@@ -184,7 +184,7 @@ fn percent_bytes(text: &str) -> Vec<u8> {
     out
 }
 
-fn percent_decode(text: &str) -> String {
+pub fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&percent_bytes(text)).into_owned()
 }
 

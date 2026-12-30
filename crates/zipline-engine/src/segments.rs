@@ -147,6 +147,17 @@ impl SegmentMap {
         s.active = false;
     }
 
+    /// The server ended a file of unknown size here.
+    pub fn end_here(&mut self, id: usize) {
+        let s = &mut self.segments[id];
+        s.end = s.pos;
+    }
+
+    pub fn is_full(&self, id: usize) -> bool {
+        let s = &self.segments[id];
+        s.pos == s.end
+    }
+
     pub fn end_of(&self, id: usize) -> u64 {
         self.segments[id].end
     }
