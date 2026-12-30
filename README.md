@@ -18,23 +18,32 @@ A fast, simple download manager for Windows. Free and open source.
 - Keeps downloading after you close the window.
 - Has a light and a dark theme, or follows Windows.
 
-## Try it
+## Get it
 
-Zipline is still being built, so there is no installer yet. To run it now, install [Rust](https://rustup.rs), then:
+Download the installer from the [latest release](https://github.com/Rumon360/zipline/releases/latest):
+
+- **x64-setup.exe** for most PCs (64-bit)
+- **x86-setup.exe** for older 32-bit PCs
+
+You need Windows 10 or 11. Windows may warn you that it doesn't recognise the app, because Zipline isn't signed yet. Choose **More info**, then **Run anyway**.
+
+To use it, copy a download link, open Zipline and press **Ctrl+V**.
+
+## Coming next
+
+- Queues, schedules and speed limits
+- A browser extension that sends downloads to Zipline
+- Automatic updates
+
+## Build it yourself
+
+Install [Rust](https://rustup.rs), then run:
 
 ```
 git clone https://github.com/Rumon360/zipline.git
 cd zipline
 cargo run --release -p zipline
 ```
-
-Copy a download link, open Zipline and press **Ctrl+V**.
-
-## Coming next
-
-- Queues, schedules and speed limits
-- A browser extension that sends downloads to Zipline
-- An installer and updates
 
 ## Licence
 

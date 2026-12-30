@@ -1,0 +1,52 @@
+# Pushing a tag such as v0.1.0 builds both installers and publishes them.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, target: x86_64-pc-windows-msvc }
+          - { arch: x86, target: i686-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag matches the version
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install 1.100.1 --profile minimal --target ${{ matrix.target }}
+      - run: rustup default 1.100.1
+      - run: cargo test --workspace --locked --target ${{ matrix.target }}
+      - run: ./scripts/build-installer.ps1 -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.arch }}
+          path: target/installer/*.exe
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum *.exe > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --verify-tag \
+            --title "Zipline ${GITHUB_REF_NAME#v}" \
+            --notes-file "../docs/releases/${GITHUB_REF_NAME#v}.md"
