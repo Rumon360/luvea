@@ -15,6 +15,7 @@ The owner asked for:
 - Rust and GPUI
 - a UI that looks like shadcn/ui, in both dark and light themes
 - fast, performant and lightweight
+- Lucide icons
 
 ## Goals for the first release (0.1)
 
@@ -95,7 +96,8 @@ Zipline requests `Accept-Encoding: identity`, since byte positions must refer to
 ### Writing to disk
 
 - Segments write straight to their final position in one `name.ext.zipline` file next to the destination. There is no merge step, unlike IDM's final assembly.
-- Check free space first, then reserve the size with a sparse file.
+- Check free space first, then create a sparse file at full length. Sparse files don't reserve space, so the disk can still fill up. That pauses the download with its progress kept, and it can resume once space is freed. **[call]**
+- On drives without sparse files (FAT32, exFAT), write normally. Refuse files over 4 GB on FAT32 before starting. Skip the Mark of the Web where the drive can't store it.
 - On completion: verify that every byte range is present, flush, rename, then set the Mark of the Web (`Zone.Identifier`) so SmartScreen and antivirus treat it like a browser download.
 
 ### Resume and recovery
@@ -103,9 +105,9 @@ Zipline requests `Accept-Encoding: identity`, since byte positions must refer to
 - State lives in SQLite in `%LOCALAPPDATA%\Zipline`.
 - Checkpoint once per second per active download, and on pause and exit. **[call]** Flush file data before recording it as saved, so a crash can only cause re-downloading, never a gap.
 - Resume with `If-Range`, using a strong ETag, or `Last-Modified` when there is none. If the file changed on the server, stop and ask whether to restart. Never mix two versions.
-- With neither validator, compare the total size only and carry on. **[call]**
+- With neither validator, compare the total size, then re-download the last 64 KiB before each resume point and compare it with what is on disk. Any difference is treated as a changed file. This can't catch every same-size change, so the details panel says the server gives no way to confirm the file is unchanged. **[call]**
 - Temporary failures (timeouts, resets, 5xx, DNS) retry with growing delays, up to 10 attempts without progress. **[call]** Losing the network pauses retries until it returns.
-- Permanent failures (404, 410, disk full, access denied) stop at once with a plain explanation.
+- Permanent failures (404, 410, access denied) stop at once with a plain explanation.
 - On relaunch after a crash or reboot, downloads that were active resume by themselves.
 - **Refresh link:** when a link has expired (403, 410), the user can paste a new URL, or open the original page and click the download again. If the size and any validator match, progress is kept.
 
@@ -119,6 +121,8 @@ Zipline requests `Accept-Encoding: identity`, since byte positions must refer to
 ## Queues and scheduler
 
 - A download is either started now or added to a queue. There is one "Main" queue, and users can add more.
+- Every queue has Start and Stop buttons. A queue without a start time runs only when the user presses Start, then keeps running until it is empty or stopped. A scheduled queue starts by itself. Items added to a running queue join it. **[call]**
+- Stopping a queue, by button or stop time, pauses its active downloads and keeps their progress. The finish action runs only when a queue empties, not when it is stopped. **[call]**
 - Each queue has: an order, a number of simultaneous downloads (default 3) **[call]**, an optional start time, stop time and days of the week, and an action when finished (nothing, sleep, shut down).
 - "Start now" downloads run immediately and don't count towards queue limits.
 - A failed item moves to the end of its queue. After three failed turns it is marked failed, so the queue can finish.
@@ -137,11 +141,16 @@ Compressed, Documents, Music, Programs, Video and Other. Each has file extension
 2. It checks the rules: enabled, not an excluded site, meets the minimum size (default 1 MB, unknown sizes allowed) **[call]**, and not a `blob:` or `data:` URL.
 3. It pauses the browser download and sends the final URL, referrer, suggested name, size, user agent and cookies for that URL to `zipline-host`.
 4. The helper passes this to Zipline through a named pipe, starting Zipline if needed.
-5. Zipline tests the link with those details and replies.
-   - **Accepted:** the extension cancels and removes the browser copy.
-   - **Rejected, or no reply in 10 seconds:** the extension resumes the browser download. A late acceptance is withdrawn, so the file never downloads twice.
+5. Zipline tests the link with those details, and replies in two stages:
+   - **Link works:** the browser copy stays paused while the user decides in the Add dialog. This has no time limit.
+   - **Accepted:** the user confirmed, or the dialog is turned off. The extension cancels and removes the browser copy.
+   - **Returned:** the link test failed, or the user chose "Use browser instead". The extension resumes the browser download.
+   - **Dropped:** the user pressed Cancel, meaning they don't want the file. The extension cancels the browser copy. **[call]**
+6. If there is no "link works" reply in 15 seconds, which includes starting Zipline, the extension resumes the browser download and Zipline withdraws, so the file never downloads twice. The same happens if the connection to Zipline is lost before acceptance. **[call]**
 
-Step 5 handles downloads that came from a form submission or a one-time link. Chrome's download API doesn't expose the form data, so Zipline can't repeat such a request. The test must show a file with the same size, or the same type when the size is unknown. A web page returned instead of the expected file counts as a rejection.
+If the browser finishes a small file before it can be paused, the extension leaves it alone.
+
+The link test handles downloads that came from a form submission or a one-time link. Chrome's download API doesn't expose the form data, so Zipline can't repeat such a request. The test must show a file with the same size, or the same type when the size is unknown. A web page returned instead of the expected file counts as a failure.
 
 ### Other features
 
@@ -153,14 +162,14 @@ Step 5 handles downloads that came from a form submission or a one-time link. Ch
 
 ### Security
 
-- The helper only accepts Zipline's own extension IDs. The pipe is limited to the current Windows user.
+- The helper only accepts Zipline's own extension IDs. Chrome and Edge may assign different IDs, so both are listed. The pipe is limited to the current Windows user.
 - All incoming messages are untrusted: size limits, only `http` and `https`, and names cleaned again by the engine. The extension can't choose a folder or open a file.
 - By default a captured download shows the Add dialog. The user can turn this off to start immediately.
 - The extension needs access to all sites to read cookies for the download. The store listing and README must explain this plainly.
 
 ## Interface
 
-Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin borders, small radius, restrained shadows and one accent colour. Theme choices are Light, Dark and System (default).
+Based on `gpui-component` defaults, which follow shadcn: neutral greys, thin borders, small radius, restrained shadows and one accent colour. All icons are Lucide, bundled as SVG. Theme choices are Light, Dark and System (default).
 
 ```
 +------------------------------------------------------------------------------+
@@ -222,7 +231,7 @@ These are goals to test, not facts. Measure an empty GPUI window early. If a mem
 - Per-user installer that needs no admin rights. It adds shortcuts, the uninstaller and the browser helper's registry entries for Chrome and Edge.
 - Uninstall removes all of those and asks whether to delete history and settings. It never deletes downloaded files.
 - Zipline checks GitHub Releases once a day, which can be turned off. It shows what's new and installs only when the user agrees. Update files must carry a valid signature from the project's own key, checked against a public key built into the app.
-- The first builds have no Windows code-signing certificate, so SmartScreen may warn. The README says so. Signing should be arranged before promoting it widely.
+- The first builds have no Windows code-signing certificate, so SmartScreen may warn. The README says so. SignPath Foundation offers free signing to open-source projects at its discretion, but requires an existing release, so apply after 0.1. **[call]**
 - The extension is loaded unpacked during development. Publishing to the Chrome and Edge stores needs the owner's developer accounts. Use a fixed extension key so its ID stays stable.
 
 ## Privacy
@@ -250,4 +259,4 @@ Each step is usable or testable alone, with a commit for each meaningful change.
 
 ## Left to the builder
 
-HTTP library, SQLite library, tray library, installer tool, exact database layout, internal module boundaries, icon set, exact spacing, and the accent colour (start with shadcn's neutral default).
+HTTP library, SQLite library, tray library, installer tool, exact database layout, internal module boundaries, exact spacing, and the accent colour (start with shadcn's neutral default).
