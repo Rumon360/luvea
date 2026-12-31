@@ -4,8 +4,6 @@
 
 A fast, simple download manager for Windows. Free and open source.
 
-Luvea was called Zipline up to version 0.1.0. Installing Luvea replaces Zipline and keeps your downloads and settings.
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
   <img src="docs/images/light.png" alt="Luvea's main window, with a list of downloads and the details of one">
