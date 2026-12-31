@@ -1,4 +1,4 @@
-"""Draws Zipline's icon files from the logo's shapes. Needs Pillow.
+"""Draws Luvea's icon files from the logo's shapes. Needs Pillow.
 
 Run from the repository root: python scripts/make-icons.py
 """
@@ -8,11 +8,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-OUT = Path("crates/zipline/assets")
+OUT = Path("crates/luvea/assets")
 BIG = 2048
-TILE = (13, 19, 26)
-ORANGE = (255, 81, 35)
-WHITE = (243, 246, 252)
 
 
 def arc(x, y, r, start, end):
@@ -22,48 +19,80 @@ def arc(x, y, r, start, end):
     return [(x + r * cos(a), y + r * sin(a)) for a in angles]
 
 
-# Outlines measured on the 1024 px logo. The mark fills 256 to 768 both ways.
-Z = [
-    *arc(724, 300, 44, -90, 45),
-    (427, 667),
-    (533, 667),
-    (613, 768),
-    *arc(300, 724, 44, 90, 225),
-    (597, 356),
-    *arc(366, 250, 106, 90, 177),
-    (260, 256),
+# Outlines and colours measured on the 1536 x 1024 logo.
+LEFT, TOP, RIGHT, BOTTOM = 363, 367, 579, 615
+STEM = [
+    (458, 367),
+    *arc(417, 510, 41, 0, 90),
+    *arc(404, 510, 41, 90, 180),
+    *arc(417, 421, 54, 180, 270),
 ]
 ARROW = [
-    (714, 430),
-    (714, 636),
-    *arc(755, 645, 9, -90, 38),
-    *arc(663, 759, 9, 38, 142),
-    *arc(573, 645, 9, 142, 270),
-    (614, 636),
-    (614, 531),
+    (420, 474),
+    *arc(562, 491, 17, -90, 45),
+    *arc(455.5, 595.5, 19, 45, 135),
+    (380, 547),
+]
+# How far a gradient leans to the right, then its colours by height.
+STEM_COLORS = 0.33, [
+    (372, (200, 150, 250)),
+    (400, (184, 129, 250)),
+    (425, (158, 101, 248)),
+    (450, (128, 74, 246)),
+    (475, (98, 50, 236)),
+    (500, (72, 34, 198)),
+    (525, (50, 21, 158)),
+    (550, (32, 12, 122)),
+    (580, (26, 9, 104)),
+]
+ARROW_COLORS = 0.2, [
+    (500, (170, 113, 250)),
+    (530, (150, 91, 249)),
+    (560, (122, 66, 246)),
+    (590, (96, 47, 241)),
+    (630, (76, 29, 232)),
 ]
 
 
-def draw(size, fill=None, radius=0.22):
-    # Small icons need a larger mark to stay readable.
-    fill = fill or (0.62 if size >= 48 else 0.74)
-    scale = BIG * fill / 512
-    image = Image.new("RGBA", (BIG, BIG), (*TILE, 0))
-    d = ImageDraw.Draw(image)
-    d.rounded_rectangle((0, 0, BIG - 1, BIG - 1), BIG * radius, fill=TILE)
-    for outline, color in ((Z, ORANGE), (ARROW, WHITE)):
-        d.polygon([tuple((v - 512) * scale + BIG / 2 for v in p) for p in outline], fill=color)
-    return image.resize((size, size), Image.LANCZOS)
+def color_at(stops, at):
+    at = min(max(at, stops[0][0]), stops[-1][0])
+    for (a, low), (b, high) in zip(stops, stops[1:]):
+        if at <= b:
+            t = (at - a) / (b - a)
+            return tuple(round(p + (q - p) * t) for p, q in zip(low, high))
+
+
+def draw():
+    """The logo with nothing behind it, filling the height of a square."""
+    scale = BIG * 0.96 / (BOTTOM - TOP)
+    cx, cy = (LEFT + RIGHT) / 2, (TOP + BOTTOM) / 2
+    image = Image.new("RGBA", (BIG, BIG))
+    # Gradients are smooth, so they are worked out small and enlarged.
+    small = 256
+    step = BIG / small
+    for outline, (lean, stops) in ((ARROW, ARROW_COLORS), (STEM, STEM_COLORS)):
+        fill = Image.new("RGB", (small, small))
+        for py in range(small):
+            for px in range(small):
+                x = (px * step - BIG / 2) / scale + cx
+                y = (py * step - BIG / 2) / scale + cy
+                fill.putpixel((px, py), color_at(stops, y + lean * (x - LEFT)))
+        mask = Image.new("L", (BIG, BIG))
+        points = [((x - cx) * scale + BIG / 2, (y - cy) * scale + BIG / 2) for x, y in outline]
+        ImageDraw.Draw(mask).polygon(points, fill=255)
+        image.paste(fill.resize((BIG, BIG), Image.BICUBIC), (0, 0), mask)
+    return image
 
 
 if __name__ == "__main__":
+    logo = draw()
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-    images = {s: draw(s) for s in sizes}
+    images = {s: logo.resize((s, s), Image.LANCZOS) for s in sizes}
     images[256].save(
-        OUT / "zipline.ico",
+        OUT / "luvea.ico",
         sizes=[(s, s) for s in sizes],
         append_images=[images[s] for s in sizes[:-1]],
     )
-    images[256].save(OUT / "zipline.png", optimize=True)
+    images[256].save(OUT / "luvea.png", optimize=True)
     images[40].save(OUT / "mark.png", optimize=True)
     (OUT / "tray.rgba").write_bytes(images[32].tobytes())

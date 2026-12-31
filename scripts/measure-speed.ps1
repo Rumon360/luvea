@@ -7,14 +7,14 @@ $work = Join-Path $root 'target\measure'
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $work | Out-Null
 
-cargo build --release --quiet -p zipline-cli -p zipline-testserver --bins --examples
+cargo build --release --quiet -p luvea-cli -p luvea-testserver --bins --examples
 $server = Start-Process "$root\target\release\examples\serve.exe" $Megabytes -PassThru -WindowStyle Hidden -RedirectStandardOutput "$work\url.txt"
 try {
     while (-not (Get-Content "$work\url.txt" -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 100 }
     $url = (Get-Content "$work\url.txt").Trim()
     foreach ($run in 1..$Runs) {
         $dir = Join-Path $work "run$run"
-        $cli = Start-Process "$root\target\release\zipline-cli.exe" "get $url --dir `"$dir`" --data `"$dir\data`" --connections $Connections" -PassThru -WindowStyle Hidden
+        $cli = Start-Process "$root\target\release\luvea-cli.exe" "get $url --dir `"$dir`" --data `"$dir\data`" --connections $Connections" -PassThru -WindowStyle Hidden
         $null = $cli.Handle
         $peak = 0
         while (-not $cli.HasExited) {

@@ -1,4 +1,4 @@
-"""Collects the licences of the libraries built into Zipline.
+"""Collects the licences of the libraries built into Luvea.
 
 Run from the repository root: python scripts/third-party-licenses.py
 """
@@ -29,12 +29,12 @@ for p in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
             text = f.read_text(encoding="utf8", errors="replace").strip()
             texts.setdefault(text, []).append(name)
 
-font = Path("crates/zipline/assets/fonts/OFL.txt").read_text(encoding="utf8").strip()
+font = Path("crates/luvea/assets/fonts/OFL.txt").read_text(encoding="utf8").strip()
 texts[font] = ["Geist font"]
 line = "\n" + "=" * 78 + "\n"
 OUT.parent.mkdir(exist_ok=True)
 OUT.write_text(
-    "Zipline is built with these libraries, the Rust standard library\n"
+    "Luvea is built with these libraries, the Rust standard library\n"
     "(MIT OR Apache-2.0, https://github.com/rust-lang/rust), Lucide icons\n"
     "(ISC, https://lucide.dev) and the Geist font. Their licences follow.\n\n"
     + "\n".join(packages)

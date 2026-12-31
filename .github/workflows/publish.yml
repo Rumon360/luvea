@@ -30,12 +30,12 @@ jobs:
           version="${TAG#v}"
           cd files
           # Each is uploaded only after that version's tests pass.
-          test -f "Zipline-$version-x64-setup.exe"
-          test -f "Zipline-$version-x86-setup.exe"
+          test -f "Luvea-$version-x64-setup.exe"
+          test -f "Luvea-$version-x86-setup.exe"
           sha256sum *.exe > SHA256SUMS.txt
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" * --clobber
           else
-            gh release create "$TAG" * --verify-tag --title "Zipline $version" \
+            gh release create "$TAG" * --verify-tag --title "Luvea $version" \
               --notes-file "../docs/releases/$version.md"
           fi

@@ -1,12 +1,14 @@
-<img src="crates/zipline/assets/zipline.png" width="72" alt="">
+<img src="crates/luvea/assets/luvea.png" width="72" alt="">
 
-# Zipline
+# Luvea
 
 A fast, simple download manager for Windows. Free and open source.
 
+Luvea was called Zipline up to version 0.1.0. Installing Luvea replaces Zipline and keeps your downloads and settings.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
-  <img src="docs/images/light.png" alt="Zipline's main window, with a list of downloads and the details of one">
+  <img src="docs/images/light.png" alt="Luvea's main window, with a list of downloads and the details of one">
 </picture>
 
 ## What it does
@@ -25,14 +27,14 @@ Download the installer from the [latest release](https://github.com/Rumon360/zip
 - **x64-setup.exe** for most PCs (64-bit)
 - **x86-setup.exe** for older 32-bit PCs
 
-You need Windows 10 or 11. Windows may warn you that it doesn't recognise the app, because Zipline isn't signed yet. Choose **More info**, then **Run anyway**.
+You need Windows 10 or 11. Windows may warn you that it doesn't recognise the app, because Luvea isn't signed yet. Choose **More info**, then **Run anyway**.
 
-To use it, copy a download link, open Zipline and press **Ctrl+V**.
+To use it, copy a download link, open Luvea and press **Ctrl+V**.
 
 ## Coming next
 
 - Queues, schedules and speed limits
-- A browser extension that sends downloads to Zipline
+- A browser extension that sends downloads to Luvea
 - Automatic updates
 
 ## Build it yourself
@@ -42,9 +44,9 @@ Install [Rust](https://rustup.rs), then run:
 ```
 git clone https://github.com/Rumon360/zipline.git
 cd zipline
-cargo run --release -p zipline
+cargo run --release -p luvea
 ```
 
 ## Licence
 
-[MIT](LICENSE). The [Geist](https://github.com/vercel/geist-font) font has its own [licence](crates/zipline/assets/fonts/OFL.txt), and the icons are from [Lucide](https://lucide.dev).
+[MIT](LICENSE). The [Geist](https://github.com/vercel/geist-font) font has its own [licence](crates/luvea/assets/fonts/OFL.txt), and the icons are from [Lucide](https://lucide.dev).

@@ -1,4 +1,4 @@
-# Saves a picture of Zipline's window, even when other windows cover it.
+# Saves a picture of Luvea's window, even when other windows cover it.
 # Example: .\capture-window.ps1 -Out shot.png -Width 1080 -Height 680 -Click 400,200
 param(
     [Parameter(Mandatory)] [string] $Out,
@@ -29,8 +29,8 @@ public class Win {
 }
 '@
 [Win]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
-$h = (Get-Process zipline -ErrorAction Stop | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
-if (-not $h) { throw 'Zipline has no window open.' }
+$h = (Get-Process luvea -ErrorAction Stop | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle
+if (-not $h) { throw 'Luvea has no window open.' }
 if ($Width) { [Win]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $Width, $Height, 0x16) | Out-Null }
 $r = New-Object Win+R
 [Win]::GetWindowRect($h, [ref] $r) | Out-Null

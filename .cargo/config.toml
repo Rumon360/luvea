@@ -1,3 +1,3 @@
-# Builds the C runtime in, so Zipline runs without the Visual C++ package.
+# Builds the C runtime in, so Luvea runs without the Visual C++ package.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]

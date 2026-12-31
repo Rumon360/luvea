@@ -1,4 +1,4 @@
-# Builds Zipline's installer into target\installer.
+# Builds Luvea's installer into target\installer.
 # Example: .\scripts\build-installer.ps1 -Arch x86
 param([Parameter(Mandatory)] [ValidateSet('x64', 'x86')] [string] $Arch)
 $ErrorActionPreference = 'Stop'
@@ -24,10 +24,10 @@ if (-not (Test-Path "$inno\tools\ISCC.exe")) {
 
 $target = @{ x64 = 'x86_64-pc-windows-msvc'; x86 = 'i686-pc-windows-msvc' }[$Arch]
 $package = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages |
-    Where-Object name -eq 'zipline'
-Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'zipline', '--target', $target)
+    Where-Object name -eq 'luvea'
+Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'luvea', '--target', $target)
 Invoke-Checked python @('scripts/third-party-licenses.py')
 Invoke-Checked "$inno\tools\ISCC.exe" @(
     '/Qp', "/DAppVersion=$($package.version)", "/DArch=$Arch",
-    "/DExe=..\target\$target\release\zipline.exe", 'installer\zipline.iss'
+    "/DExe=..\target\$target\release\luvea.exe", 'installer\luvea.iss'
 )
