@@ -129,7 +129,10 @@ Luvea requests `Accept-Encoding: identity`, since byte positions must refer to t
 - Stopping a queue, by button or stop time, pauses its active downloads and keeps their progress. The finish action runs only when a queue empties, not when it is stopped. **[call]**
 - Each queue has: an order, a number of simultaneous downloads (default 3) **[call]**, an optional start time, stop time and days of the week, and an action when finished (nothing, sleep, shut down).
 - "Start now" downloads run immediately and don't count towards queue limits.
-- A failed item moves to the end of its queue. After three failed turns it is marked failed, so the queue can finish.
+- A failed item moves to the end of its queue. After three failed turns it is marked failed, so the queue can finish. Failures that waiting can't fix, such as an expired link or a full disk, count as failed at once. An item the user paused keeps the queue from finishing.
+- "Pause all" stops running queues too, and "Resume all" starts those again.
+- A start missed by more than an hour is skipped when the queue has no stop time.
+- Before sleeping or shutting down, Luvea waits for every other download, then counts down 60 seconds in a dialog that can cancel it. Other programs are never forced to close.
 - Sleep and shutdown show a 60-second cancellable countdown and never force other programs to close.
 - Schedules run only while Luvea is running, including in the tray. "Start with Windows" is offered when the first schedule is created. If the PC was asleep at the start time, the queue starts on wake if still inside its window.
 
@@ -269,6 +272,11 @@ These are goals to test, not facts. Measure an empty GPUI window early. If a mem
 - Per-user installer that needs no admin rights. It adds shortcuts, the uninstaller and the browser helper's registry entries for Chrome and Edge.
 - Uninstall removes all of those and asks whether to delete history and settings. It never deletes downloaded files.
 - Luvea checks GitHub Releases once a day, which can be turned off. It shows what's new and installs only when the user agrees. Update files must carry a valid signature from the project's own key, checked against a public key built into the app.
+  - The notice is one line, "Update available", at the foot of the sidebar. There is no popup and no Windows notification.
+  - The signature covers `SHA256SUMS.txt`, which lists each installer by name and hash. Names hold the version, so an old signed list can't pass for a new release.
+  - Luvea downloads the installer into memory, checks it, writes it and runs it silently. The installer closes Luvea, replaces it and opens it again.
+  - A copy that wasn't installed by the installer only links to the download page.
+  - Making releases and looking after the key: [releasing.md](../../releasing.md).
 - The first builds have no Windows code-signing certificate, so SmartScreen may warn. The README says so. SignPath Foundation offers free signing to open-source projects at its discretion, but requires an existing release, so apply after 0.1. **[call]**
 - There are no browser store listings. The extension ships with the app as described above.
 

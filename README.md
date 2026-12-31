@@ -16,8 +16,11 @@ Luvea was called Zipline up to version 0.1.0. Installing Luvea replaces Zipline 
 - Downloads a file in several parts at once, which is often faster.
 - Pauses, and carries on where it stopped if the website allows it.
 - Tells you when a link has expired, so you can paste a new one and keep what you have.
+- Lines downloads up in queues, which can start and stop at set times and put your PC to sleep at the end.
+- Limits the speed of everything, or of one download.
 - Sorts your downloads by type and lets you search them.
 - Keeps downloading after you close the window.
+- Tells you when there is a new version, and installs it when you say so.
 - Has a light and a dark theme, or follows Windows.
 
 ## Get it
@@ -33,9 +36,7 @@ To use it, copy a download link, open Luvea and press **Ctrl+V**.
 
 ## Coming next
 
-- Queues, schedules and speed limits
 - A browser extension that sends downloads to Luvea
-- Automatic updates
 
 ## Build it yourself
 
