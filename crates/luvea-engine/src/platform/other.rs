@@ -1,5 +1,6 @@
 //! Placeholder so the crate compiles elsewhere. Not a supported platform yet.
 
+use crate::queue::Local;
 use std::{fs::File, io, path::Path};
 use url::Url;
 
@@ -9,6 +10,9 @@ pub fn protect(_: &[u8]) -> io::Result<Vec<u8>> {
 }
 pub fn unprotect(_: &[u8]) -> io::Result<Vec<u8>> {
     Err(io::ErrorKind::Unsupported.into())
+}
+pub fn local_time() -> Local {
+    Local { day: 0, minute: 0 }
 }
 pub fn free_space(_: &Path) -> io::Result<u64> {
     Ok(u64::MAX)

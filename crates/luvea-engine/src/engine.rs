@@ -5,7 +5,9 @@ use crate::{
     error::{Failure, FailureKind},
     filename::clean,
     http::{self, RequestDetails},
+    limit::{Limiter, Limits},
     partfile::part_path,
+    queue::{Due, MAIN, Plan, Queue, QueueId},
     segments::{SavedSegment, Segment, SegmentMap},
     store::{DownloadId, Record, State, Store},
 };
@@ -15,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -28,6 +30,8 @@ use url::Url;
 
 /// At most ten progress events a second, however many downloads run.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+/// A queued download that failed this often is left alone.
+const TURNS: u8 = 3;
 /// Speed is averaged over this long, so it is readable.
 const SPEED_WINDOW: usize = 20;
 
@@ -36,6 +40,8 @@ pub struct EngineConfig {
     /// Folder for the download list.
     pub data_dir: PathBuf,
     pub settings: Settings,
+    /// Bytes per second for all downloads together.
+    pub speed_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +55,8 @@ pub struct NewDownload {
     pub suggested_name: Option<String>,
     pub connections: Option<u8>,
     pub start: bool,
+    /// Waits in this queue, whatever `start` says.
+    pub queue: Option<QueueId>,
 }
 
 impl NewDownload {
@@ -61,6 +69,7 @@ impl NewDownload {
             suggested_name: None,
             connections: None,
             start: true,
+            queue: None,
         }
     }
 }
@@ -81,6 +90,11 @@ pub struct DownloadInfo {
     pub failure: Option<Failure>,
     pub added: u64,
     pub finished: Option<u64>,
+    pub queue: Option<QueueId>,
+    /// Lowest goes first in its queue.
+    pub position: i64,
+    /// Bytes per second for this download alone.
+    pub limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +113,10 @@ pub enum Event {
     Changed(DownloadId),
     Removed(DownloadId),
     Progress(Vec<Progress>),
+    /// A queue was added, removed, edited, started or stopped.
+    Queues,
+    /// A queue has nothing left to download.
+    QueueFinished(QueueId),
 }
 
 /// Cheap to clone. Needs a Tokio runtime when opened, not when used.
@@ -114,6 +132,13 @@ struct Inner {
     settings: Settings,
     store: Mutex<Store>,
     entries: Mutex<BTreeMap<DownloadId, Entry>>,
+    /// Never locked together with `entries`.
+    queues: Mutex<BTreeMap<QueueId, Queue>>,
+    /// Held while a queue picks its next downloads.
+    filling: Mutex<()>,
+    limit: Arc<Limiter>,
+    /// A schedule changed.
+    replanned: Notify,
     events: broadcast::Sender<Event>,
     online: watch::Sender<bool>,
     closing: CancellationToken,
@@ -141,8 +166,9 @@ impl From<Record> for Entry {
 struct Running {
     cancel: CancellationToken,
     done: CancellationToken,
-    /// Stopped by the user rather than by quitting.
-    stopped: Arc<AtomicBool>,
+    /// What it becomes when stopped. `None` while running or quitting.
+    stopped: Arc<Mutex<Option<State>>>,
+    limit: Arc<Limiter>,
     live: Arc<Live>,
     speed: Arc<AtomicU64>,
 }
@@ -178,6 +204,9 @@ impl Entry {
             failure: r.failure.clone(),
             added: r.added,
             finished: r.finished,
+            queue: r.queue,
+            position: r.position,
+            limit: r.limit,
         }
     }
 }
@@ -195,6 +224,7 @@ impl Engine {
             .filter(|e| e.record.state == State::Active)
             .map(|e| e.record.id)
             .collect();
+        let queues = store.queues()?.into_iter().map(|q| (q.id, q)).collect();
         let client = http::client(Duration::from_secs(15))?;
         let inner = Arc::new_cyclic(|me| Inner {
             me: me.clone(),
@@ -203,6 +233,10 @@ impl Engine {
             settings: config.settings,
             store: Mutex::new(store),
             entries: Mutex::new(entries),
+            queues: Mutex::new(queues),
+            filling: Mutex::default(),
+            limit: Arc::new(Limiter::new(config.speed_limit)),
+            replanned: Notify::new(),
             events: broadcast::channel(1024).0,
             online: watch::channel(true).0,
             closing: CancellationToken::new(),
@@ -216,6 +250,8 @@ impl Engine {
         for id in active {
             inner.start(id)?;
         }
+        inner.fill();
+        tokio::spawn(follow_clock(inner.me.clone(), inner.closing.clone()));
         Ok(Self { inner })
     }
 
@@ -228,6 +264,9 @@ impl Engine {
         let mut details = new.details;
         check_scheme(&url)?;
         take_login(&mut url, &mut details);
+        if let Some(queue) = new.queue {
+            self.inner.queue(queue, |_| ())?;
+        }
         let mut record = Record {
             id: DownloadId(0),
             url,
@@ -240,17 +279,26 @@ impl Engine {
             total: None,
             resumable: None,
             validator: None,
-            state: State::Paused,
+            state: match new.queue {
+                Some(_) => State::Queued,
+                None => State::Paused,
+            },
             failure: None,
             added: now(),
             finished: None,
+            queue: new.queue,
+            position: new.queue.map_or(0, |q| self.inner.last_position(q) + 1),
+            turns: 0,
+            limit: None,
             segments: Vec::new(),
         };
         let id = self.inner.store.lock().unwrap().insert(&record)?;
         record.id = id;
         self.inner.lock().insert(id, record.into());
         self.inner.send(Event::Added(id));
-        if new.start {
+        if new.queue.is_some() {
+            self.inner.fill();
+        } else if new.start {
             self.inner.start(id)?;
         }
         Ok(id)
@@ -259,19 +307,179 @@ impl Engine {
     /// Stops a download and keeps its progress. Returns once it is saved.
     pub async fn pause(&self, id: DownloadId) -> Result<(), Failure> {
         let _turn = self.inner.turn(id).await?;
-        self.inner.stop(id).await
+        self.inner.stop(id, State::Paused).await?;
+        if self.inner.entry(id, |e| e.record.state)? == State::Queued {
+            self.inner.change(id, |r| r.state = State::Paused)?;
+        }
+        Ok(())
     }
 
+    /// Starts a download right away, even before its turn in a queue.
     pub async fn resume(&self, id: DownloadId) -> Result<(), Failure> {
         let _turn = self.inner.turn(id).await?;
+        self.inner.entry(id, |e| e.record.turns = 0)?;
         self.inner.start(id)
+    }
+
+    /// Pauses everything and stops the queues. Returns the queues that were
+    /// running.
+    pub async fn pause_all(&self) -> Result<Vec<QueueId>, Failure> {
+        let running: Vec<QueueId> = (self.queues().iter())
+            .filter(|q| q.running)
+            .map(|q| q.id)
+            .collect();
+        for id in &running {
+            self.stop_queue(*id).await?;
+        }
+        for d in self.list().iter().filter(|d| d.state == State::Active) {
+            self.pause(d.id).await?;
+        }
+        Ok(running)
+    }
+
+    /// Bytes per second for all downloads together.
+    pub fn set_speed_limit(&self, limit: Option<u64>) {
+        self.inner.limit.set(limit);
+    }
+
+    /// Bytes per second for one download.
+    pub fn set_download_limit(&self, id: DownloadId, limit: Option<u64>) -> Result<(), Failure> {
+        self.inner.change(id, |r| r.limit = limit)?;
+        self.inner.entry(id, |e| {
+            if let Some(r) = &e.running {
+                r.limit.set(limit);
+            }
+        })
+    }
+
+    pub fn queues(&self) -> Vec<Queue> {
+        self.inner
+            .queues
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn add_queue(&self, plan: Plan) -> Result<QueueId, Failure> {
+        let mut queue = Queue::new(Plan::new(""));
+        queue.change_plan(plan, (self.inner.settings.clock)());
+        queue.id = self.inner.store.lock().unwrap().insert_queue(&queue)?;
+        let id = queue.id;
+        self.inner.queues.lock().unwrap().insert(id, queue);
+        self.inner.send(Event::Queues);
+        self.inner.replanned.notify_one();
+        Ok(id)
+    }
+
+    pub fn change_queue(&self, id: QueueId, plan: Plan) -> Result<(), Failure> {
+        let now = (self.inner.settings.clock)();
+        self.inner.change_queue(id, |q| q.change_plan(plan, now))?;
+        self.inner.replanned.notify_one();
+        self.inner.fill();
+        Ok(())
+    }
+
+    /// Its downloads stay on the list, paused. The main queue can't go.
+    pub async fn remove_queue(&self, id: QueueId) -> Result<(), Failure> {
+        if id == MAIN {
+            return Err(Failure::new(
+                FailureKind::Permanent,
+                "The main queue can't be deleted.",
+            ));
+        }
+        self.stop_queue(id).await?;
+        for d in self.inner.members(id) {
+            self.enqueue(d, None).await?;
+        }
+        self.inner.store.lock().unwrap().delete_queue(id)?;
+        self.inner.queues.lock().unwrap().remove(&id);
+        self.inner.send(Event::Queues);
+        Ok(())
+    }
+
+    /// Runs a queue until it is empty or stopped. Paused and failed
+    /// downloads in it get another chance.
+    pub async fn start_queue(&self, id: QueueId) -> Result<(), Failure> {
+        if self.inner.queue(id, |q| q.running)? {
+            return Ok(());
+        }
+        for d in self.inner.members(id) {
+            let Ok(_turn) = self.inner.turn(d).await else {
+                continue;
+            };
+            let state = self.inner.entry(d, |e| e.record.state)?;
+            if state != State::Active {
+                self.inner.change(d, |r| {
+                    r.state = State::Queued;
+                    r.failure = None;
+                    r.turns = 0;
+                })?;
+            }
+        }
+        let now = (self.inner.settings.clock)();
+        self.inner.change_queue(id, |q| q.started(now))?;
+        self.inner.replanned.notify_one();
+        self.inner.fill();
+        Ok(())
+    }
+
+    /// Its active downloads go back to waiting and keep their progress.
+    pub async fn stop_queue(&self, id: QueueId) -> Result<(), Failure> {
+        self.inner.change_queue(id, Queue::stopped)?;
+        for d in self.inner.members(id) {
+            if let Ok(_turn) = self.inner.turn(d).await {
+                self.inner.stop(d, State::Queued).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts a download at the end of a queue, or takes it out of its queue.
+    pub async fn enqueue(&self, id: DownloadId, queue: Option<QueueId>) -> Result<(), Failure> {
+        let _turn = self.inner.turn(id).await?;
+        if let Some(queue) = queue {
+            self.inner.queue(queue, |_| ())?;
+        }
+        let (state, old) = self.inner.entry(id, |e| (e.record.state, e.record.queue))?;
+        if state == State::Finished || queue == old {
+            return Ok(());
+        }
+        let position = queue.map_or(0, |q| self.inner.last_position(q) + 1);
+        self.inner.change(id, |r| {
+            r.queue = queue;
+            r.position = position;
+            r.turns = 0;
+            r.state = match (r.state, queue) {
+                (State::Active, _) => State::Active,
+                (_, Some(_)) => {
+                    r.failure = None;
+                    State::Queued
+                }
+                (State::Queued, None) => State::Paused,
+                (state, None) => state,
+            };
+        })
+    }
+
+    /// Moves downloads one place up or down in their queue.
+    pub fn shift(&self, queue: QueueId, ids: &[DownloadId], up: bool) -> Result<(), Failure> {
+        let mut order = self.inner.members(queue);
+        shift(&mut order, |id| ids.contains(id), up);
+        for (position, id) in (0..).zip(order) {
+            if self.inner.entry(id, |e| e.record.position)? != position {
+                self.inner.change(id, |r| r.position = position)?;
+            }
+        }
+        Ok(())
     }
 
     /// Throws progress away and downloads the file again. A finished file
     /// stays, and the new one gets a number.
     pub async fn restart(&self, id: DownloadId) -> Result<(), Failure> {
         let _turn = self.inner.turn(id).await?;
-        self.inner.stop(id).await?;
+        self.inner.stop(id, State::Paused).await?;
         self.inner.discard_part(id)?;
         self.inner.change(id, |r| {
             r.segments.clear();
@@ -280,6 +488,7 @@ impl Engine {
             r.validator = None;
             r.finished = None;
             r.final_name = None;
+            r.turns = 0;
             r.state = State::Paused;
         })?;
         self.inner.start(id)
@@ -296,7 +505,7 @@ impl Engine {
         check_scheme(&url)?;
         take_login(&mut url, &mut details);
         let _turn = self.inner.turn(id).await?;
-        self.inner.stop(id).await?;
+        self.inner.stop(id, State::Paused).await?;
         self.inner.change(id, |r| {
             r.url = url;
             r.details = details;
@@ -307,7 +516,7 @@ impl Engine {
     /// Takes a download off the list. A finished file stays where it is.
     pub async fn remove(&self, id: DownloadId) -> Result<(), Failure> {
         let _turn = self.inner.turn(id).await?;
-        self.inner.stop(id).await?;
+        self.inner.stop(id, State::Paused).await?;
         self.inner.discard_part(id)?;
         self.inner.store.lock().unwrap().delete(id)?;
         self.inner.lock().remove(&id);
@@ -395,6 +604,7 @@ impl Inner {
             cancel: self.closing.child_token(),
             done: CancellationToken::new(),
             stopped: Arc::default(),
+            limit: Arc::new(Limiter::new(self.entry(id, |e| e.record.limit)?)),
             live: Arc::default(),
             speed: Arc::default(),
         };
@@ -421,6 +631,7 @@ impl Inner {
             record: self.entry(id, |e| e.record.clone())?,
             client: self.client.clone(),
             settings: self.settings.clone(),
+            limits: Limits([running.limit.clone(), self.limit.clone()]),
             online: self.online.subscribe(),
             cancel: running.cancel.clone(),
             live: running.live.clone(),
@@ -443,15 +654,18 @@ impl Inner {
 
     /// Waits until no other action runs on this download. Fails if one of
     /// them removed it.
-    async fn turn(&self, id: DownloadId) -> Result<tokio::sync::OwnedMutexGuard<()>, Failure> {
+    async fn turn(&self, id: DownloadId) -> Result<Turn<'_>, Failure> {
         let action = self.entry(id, |e| e.action.clone())?;
-        let turn = action.lock_owned().await;
+        let turn = Turn {
+            inner: self,
+            lock: Some(action.lock_owned().await),
+        };
         self.entry(id, |_| turn)
     }
 
-    async fn stop(&self, id: DownloadId) -> Result<(), Failure> {
+    async fn stop(&self, id: DownloadId, becomes: State) -> Result<(), Failure> {
         if let Some(r) = self.entry(id, |e| e.running.clone())? {
-            r.stopped.store(true, Relaxed);
+            *r.stopped.lock().unwrap() = Some(becomes);
             r.cancel.cancel();
             r.done.cancelled().await;
         }
@@ -460,10 +674,14 @@ impl Inner {
 
     fn ended(&self, id: DownloadId, end: End) {
         let running = self.entry(id, |e| e.running.take()).ok().flatten();
-        let stopped = running.is_some_and(|r| r.stopped.load(Relaxed));
+        let stopped = running.and_then(|r| *r.stopped.lock().unwrap());
+        let queue = self.entry(id, |e| e.record.queue).ok().flatten();
+        let queue = queue.filter(|q| self.queue(*q, |q| q.running) == Ok(true));
+        let last = queue.map_or(0, |q| self.last_position(q));
         let result = self.change(id, |r| match end {
             End::Finished { name, total } => {
                 r.state = State::Finished;
+                r.queue = None;
                 r.name = Some(name);
                 r.total = Some(total);
                 r.finished = Some(now());
@@ -471,9 +689,20 @@ impl Inner {
                 // Cookies and passwords have done their job.
                 r.details = RequestDetails::default();
             }
-            End::Cancelled if stopped => r.state = State::Paused,
+            End::Cancelled if let Some(state) = stopped => r.state = state,
             // Luvea is quitting. Still active, so it continues next time.
             End::Cancelled => {}
+            // Others go first, then it gets another turn. Not when only the
+            // user can put it right.
+            End::Failed(f)
+                if queue.is_some()
+                    && r.turns + 1 < TURNS
+                    && matches!(f.kind, FailureKind::Temporary | FailureKind::Permanent) =>
+            {
+                r.turns += 1;
+                r.position = last + 1;
+                r.state = State::Queued;
+            }
             End::Failed(f) => {
                 r.state = match f.kind {
                     FailureKind::DiskFull => State::Paused,
@@ -485,6 +714,103 @@ impl Inner {
         if let Err(e) = result {
             tracing::error!(id = id.0, "could not save the result: {e}");
         }
+        self.fill();
+    }
+
+    fn queue<T>(&self, id: QueueId, f: impl FnOnce(&mut Queue) -> T) -> Result<T, Failure> {
+        (self.queues.lock().unwrap().get_mut(&id).map(f))
+            .ok_or_else(|| Failure::new(FailureKind::Permanent, "This queue no longer exists."))
+    }
+
+    fn change_queue(&self, id: QueueId, edit: impl FnOnce(&mut Queue)) -> Result<(), Failure> {
+        let queue = self.queue(id, |q| {
+            edit(q);
+            q.clone()
+        })?;
+        self.store.lock().unwrap().update_queue(&queue)?;
+        self.send(Event::Queues);
+        Ok(())
+    }
+
+    /// What is in a queue, first to last.
+    fn members(&self, queue: QueueId) -> Vec<DownloadId> {
+        let entries = self.lock();
+        let mut all: Vec<_> = (entries.values())
+            .filter(|e| e.record.queue == Some(queue))
+            .map(|e| (e.record.position, e.record.id))
+            .collect();
+        all.sort_unstable();
+        all.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn last_position(&self, queue: QueueId) -> i64 {
+        (self.lock().values())
+            .filter(|e| e.record.queue == Some(queue))
+            .map(|e| e.record.position)
+            .max()
+            .unwrap_or(-1)
+    }
+
+    /// Starts waiting downloads in every running queue that has room.
+    fn fill(&self) {
+        if self.closing.is_cancelled() {
+            return;
+        }
+        let _one = self.filling.lock().unwrap();
+        let running: Vec<Queue> = (self.queues.lock().unwrap().values())
+            .filter(|q| q.running)
+            .cloned()
+            .collect();
+        for queue in running {
+            if let Err(e) = self.fill_queue(&queue) {
+                tracing::error!(queue = queue.id.0, "queue can't continue: {e}");
+            }
+        }
+    }
+
+    fn fill_queue(&self, queue: &Queue) -> Result<(), Failure> {
+        let (mut active, mut left) = (0, 0);
+        let mut waiting = Vec::new();
+        for e in self.lock().values() {
+            let r = &e.record;
+            if r.queue != Some(queue.id) {
+                continue;
+            }
+            match r.state {
+                State::Active => active += 1,
+                State::Queued => waiting.push((r.position, r.id, e.action.clone())),
+                // Paused by the user, who may well resume it.
+                State::Paused if r.failure.is_none() => left += 1,
+                _ => {}
+            }
+        }
+        waiting.sort_unstable_by_key(|(position, id, _)| (*position, *id));
+        left += active + waiting.len();
+        let mut worked = active > 0;
+        for (_, id, action) in waiting {
+            if active >= usize::from(queue.plan.parallel.max(1)) {
+                break;
+            }
+            // Something else is being done to it, and calls us again after.
+            let Ok(_turn) = action.try_lock_owned() else {
+                continue;
+            };
+            if self.entry(id, |e| e.record.state == State::Queued) == Ok(true) {
+                self.start(id)?;
+                active += 1;
+                worked = true;
+            }
+        }
+        if worked && !queue.worked {
+            self.change_queue(queue.id, |q| q.worked = true)?;
+        }
+        if left == 0 {
+            self.change_queue(queue.id, Queue::stopped)?;
+            if queue.worked {
+                self.send(Event::QueueFinished(queue.id));
+            }
+        }
+        Ok(())
     }
 
     /// Deletes the unfinished file, if there is one.
@@ -499,6 +825,19 @@ impl Inner {
             Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+}
+
+/// One action on a download. Its queue may move on once it is over.
+struct Turn<'a> {
+    inner: &'a Inner,
+    lock: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.lock.take();
+        self.inner.fill();
     }
 }
 
@@ -520,6 +859,50 @@ impl Host for Inner {
     fn checkpoint(&self, id: DownloadId, segments: Vec<SavedSegment>) -> Result<(), Failure> {
         self.store.lock().unwrap().save_segments(id, &segments)?;
         self.entry(id, |e| e.record.segments = segments)
+    }
+}
+
+/// Starts and stops queues on time. Sleeps while none has a schedule.
+async fn follow_clock(inner: Weak<Inner>, closing: CancellationToken) {
+    loop {
+        let Some(inner) = inner.upgrade() else { return };
+        let now = (inner.settings.clock)();
+        let (mut watching, mut due) = (false, Vec::new());
+        for q in inner.queues.lock().unwrap().values() {
+            watching |= q.watches_clock();
+            due.extend(q.due(now).map(|d| (q.id, d)));
+        }
+        let tick = inner.settings.tick;
+        let engine = Engine { inner };
+        for (id, due) in due {
+            let done = match due {
+                Due::Start => engine.start_queue(id).await,
+                Due::Stop => engine.stop_queue(id).await,
+            };
+            if let Err(e) = done {
+                tracing::error!(queue = id.0, "the schedule failed: {e}");
+            }
+        }
+        tokio::select! {
+            () = closing.cancelled() => return,
+            () = engine.inner.replanned.notified() => {}
+            () = tokio::time::sleep(tick), if watching => {}
+        }
+    }
+}
+
+/// Moves the chosen ones past one neighbour each.
+fn shift<T>(all: &mut [T], chosen: impl Fn(&T) -> bool, up: bool) {
+    if !up {
+        all.reverse();
+    }
+    for ix in 1..all.len() {
+        if chosen(&all[ix]) && !chosen(&all[ix - 1]) {
+            all.swap(ix, ix - 1);
+        }
+    }
+    if !up {
+        all.reverse();
     }
 }
 

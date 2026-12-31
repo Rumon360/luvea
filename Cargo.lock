@@ -4594,6 +4594,7 @@ dependencies = [
 name = "luvea-engine"
 version = "0.2.0"
 dependencies = [
+ "bytes",
  "luvea-testserver",
  "proptest",
  "reqwest 0.13.6",

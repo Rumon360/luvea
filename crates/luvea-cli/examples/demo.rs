@@ -20,6 +20,7 @@ async fn main() {
     let engine = Engine::open(EngineConfig {
         data_dir: data,
         settings: Settings::default(),
+        speed_limit: None,
     })
     .unwrap();
 

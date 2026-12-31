@@ -1,3 +1,4 @@
+use crate::queue::Local;
 use std::{
     ffi::OsString,
     fs::File,
@@ -16,10 +17,27 @@ use windows::{
             GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW, MOVEFILE_WRITE_THROUGH,
             MoveFileExW,
         },
-        System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE},
+        System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE, SystemInformation::GetLocalTime},
     },
     core::PCWSTR,
 };
+
+pub fn local_time() -> Local {
+    // SAFETY: takes nothing and returns a plain value.
+    let t = unsafe { GetLocalTime() };
+    Local {
+        day: days_since_1970(t.wYear.into(), t.wMonth.into(), t.wDay.into()),
+        minute: u32::from(t.wHour) * 60 + u32::from(t.wMinute),
+    }
+}
+
+/// For years after 1970, counting each year from March so that the leap day
+/// comes last.
+fn days_since_1970(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let months = (month + 9) % 12;
+    365 * year + year / 4 - year / 100 + year / 400 + (153 * months + 2) / 5 + day - 719_469
+}
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
@@ -175,6 +193,13 @@ pub fn read_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_days() {
+        assert_eq!(days_since_1970(1970, 1, 1), 0);
+        assert_eq!(days_since_1970(2000, 2, 29), 11_016);
+        assert_eq!(days_since_1970(2027, 1, 1), 20_819);
+    }
 
     #[test]
     fn protected_data_round_trips_and_is_unreadable() {

@@ -67,6 +67,7 @@ async fn run() -> Result<bool, String> {
     let engine = Engine::open(EngineConfig {
         data_dir: args.data,
         settings: Settings::default(),
+        speed_limit: None,
     })
     .map_err(|e| e.to_string())?;
     let mut events = engine.subscribe();

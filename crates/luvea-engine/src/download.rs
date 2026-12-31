@@ -6,10 +6,14 @@
 use crate::{
     error::{Failure, FailureKind},
     http::{self, Expect, RangeAnswer, Rejection, Target, Validator, network_failure},
+    limit::Limits,
     partfile::{PartFile, part_path},
+    platform,
+    queue::Local,
     segments::{Claim, SavedSegment, SegmentMap},
     store::{DownloadId, Record},
 };
+use bytes::Bytes;
 use reqwest::{Client, Response};
 use std::{
     collections::HashSet,
@@ -50,6 +54,9 @@ pub struct Settings {
     pub max_attempts: u32,
     /// Pause between opening connections.
     pub ramp: Duration,
+    /// How often schedules are compared with the clock.
+    pub tick: Duration,
+    pub clock: fn() -> Local,
 }
 
 impl Default for Settings {
@@ -62,6 +69,8 @@ impl Default for Settings {
             max_backoff: Duration::from_secs(30),
             max_attempts: 10,
             ramp: Duration::from_millis(50),
+            tick: Duration::from_secs(10),
+            clock: platform::local_time,
         }
     }
 }
@@ -103,6 +112,7 @@ pub struct Job {
     pub record: Record,
     pub client: Client,
     pub settings: Settings,
+    pub limits: Limits,
     pub online: watch::Receiver<bool>,
     pub cancel: CancellationToken,
     pub live: Arc<Live>,
@@ -143,6 +153,7 @@ struct Shared {
     /// Segments whose existing bytes haven't been compared yet.
     unverified: Mutex<HashSet<usize>>,
     live: Arc<Live>,
+    limits: Limits,
     silence: Duration,
 }
 
@@ -315,6 +326,7 @@ impl Job {
             if_range: AtomicBool::new(true),
             unverified: Mutex::new(unverified),
             live: self.live.clone(),
+            limits: self.limits.clone(),
             silence: self.settings.silence,
         })
     }
@@ -392,7 +404,9 @@ impl Job {
                 return Ok(());
             }
             let online = *self.online.borrow_and_update();
-            let more = online && workers.len() < limit && live.with_map(|m| m.has_work());
+            let [own, all] = self.limits.changes();
+            let wanted_now = limit.min(self.limits.connections());
+            let more = online && workers.len() < wanted_now && live.with_map(|m| m.has_work());
             let (id, result) = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Err(Stop::Cancelled),
@@ -408,6 +422,8 @@ impl Job {
                     next = Instant::now() + self.settings.ramp;
                     continue;
                 }
+                () = own => continue,
+                () = all => continue,
                 r = self.online.changed() => match r {
                     Ok(()) => continue,
                     Err(_) => return Err(Stop::Cancelled),
@@ -620,6 +636,8 @@ impl Shared {
         let mut written = Instant::now();
         let mut heard = Instant::now();
         let mut finished = !early.is_empty() && self.take(id, &early, &mut buffer);
+        // Received, but its turn under the speed limit hasn't come.
+        let mut waiting = Bytes::new();
         let tick = WRITE_EVERY.min(self.silence);
 
         let result = loop {
@@ -632,6 +650,17 @@ impl Shared {
                 self.write(id, &mut at, &mut buffer).await?;
                 written = Instant::now();
             }
+            if !waiting.is_empty() {
+                let portion = self.limits.portion(waiting.len());
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => break Ok(()),
+                    () = self.limits.take(portion) => {}
+                }
+                heard = Instant::now();
+                finished = self.take(id, &waiting.split_to(portion), &mut buffer);
+                continue;
+            }
             let chunk = tokio::select! {
                 biased;
                 () = stop.cancelled() => break Ok(()),
@@ -640,7 +669,7 @@ impl Shared {
             match chunk {
                 Ok(Ok(Some(bytes))) => {
                     heard = Instant::now();
-                    finished = self.take(id, &bytes, &mut buffer);
+                    waiting = bytes;
                 }
                 Ok(Ok(None)) if self.total.is_none() => {
                     self.live.with_map(|m| m.end_here(id));

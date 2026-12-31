@@ -4,6 +4,7 @@ use crate::{
     error::Failure,
     http::{RequestDetails, Validator},
     platform,
+    queue::{MAIN, Plan, Queue, QueueId},
     segments::SavedSegment,
 };
 use rusqlite::{Connection, params};
@@ -17,6 +18,8 @@ pub struct DownloadId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Active,
+    /// Waits for its turn in a queue.
+    Queued,
     Paused,
     Finished,
     Failed,
@@ -50,6 +53,17 @@ pub struct Record {
     /// Seconds since 1970.
     pub added: u64,
     pub finished: Option<u64>,
+    #[serde(default)]
+    pub queue: Option<QueueId>,
+    /// Lowest goes first in its queue.
+    #[serde(default)]
+    pub position: i64,
+    /// Turns in the queue that ended in failure.
+    #[serde(default)]
+    pub turns: u8,
+    /// Bytes per second for this download alone.
+    #[serde(default)]
+    pub limit: Option<u64>,
     #[serde(skip)]
     pub segments: Vec<SavedSegment>,
 }
@@ -78,9 +92,54 @@ impl Store {
                 details BLOB,
                 segments TEXT NOT NULL DEFAULT '[]'
             );
+            CREATE TABLE IF NOT EXISTS queues (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                queue TEXT NOT NULL
+            );
             PRAGMA user_version = 1;",
         )?;
+        db.execute(
+            "INSERT OR IGNORE INTO queues (id, queue) VALUES (?1, ?2)",
+            params![MAIN.0, json(&Queue::new(Plan::new("Main")))],
+        )?;
         Ok(Self { db })
+    }
+
+    pub fn insert_queue(&self, queue: &Queue) -> Result<QueueId, Failure> {
+        self.db
+            .execute("INSERT INTO queues (queue) VALUES (?1)", [json(queue)])?;
+        Ok(QueueId(self.db.last_insert_rowid()))
+    }
+
+    pub fn update_queue(&self, queue: &Queue) -> Result<(), Failure> {
+        self.db.execute(
+            "UPDATE queues SET queue = ?2 WHERE id = ?1",
+            params![queue.id.0, json(queue)],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_queue(&self, id: QueueId) -> Result<(), Failure> {
+        self.db
+            .execute("DELETE FROM queues WHERE id = ?1", [id.0])?;
+        Ok(())
+    }
+
+    pub fn queues(&self) -> Result<Vec<Queue>, Failure> {
+        let mut query = self.db.prepare("SELECT id, queue FROM queues")?;
+        let rows = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        let mut queues = Vec::new();
+        for row in rows {
+            let (id, queue) = row?;
+            // An unreadable queue keeps its downloads and loses its settings.
+            let mut queue: Queue = serde_json::from_str(&queue).unwrap_or_else(|e| {
+                tracing::error!("queue {id} is unreadable: {e}");
+                Queue::new(Plan::new(if id == MAIN.0 { "Main" } else { "Queue" }))
+            });
+            queue.id = QueueId(id);
+            queues.push(queue);
+        }
+        Ok(queues)
     }
 
     pub fn insert(&self, record: &Record) -> Result<DownloadId, Failure> {
@@ -192,6 +251,10 @@ mod tests {
             failure: None,
             added: 1,
             finished: None,
+            queue: None,
+            position: 0,
+            turns: 0,
+            limit: None,
             segments: vec![SavedSegment {
                 start: 0,
                 done: 4,

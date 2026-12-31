@@ -28,6 +28,7 @@ fn open(dir: &TempDir) -> Engine {
     Engine::open(EngineConfig {
         data_dir: dir.path().join("data"),
         settings: settings(),
+        speed_limit: None,
     })
     .unwrap()
 }
