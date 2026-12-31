@@ -31,7 +31,7 @@ ARROW = [
     (420, 474),
     *arc(562, 491, 17, -90, 45),
     *arc(455.5, 595.5, 19, 45, 135),
-    (380, 547),
+    (373, 537),
 ]
 # How far a gradient leans to the right, then its colours by height.
 STEM_COLORS = 0.33, [
