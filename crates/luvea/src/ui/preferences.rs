@@ -1,19 +1,23 @@
 //! The settings dialog. Every change applies at once.
 
-use super::add::{DIALOG_WIDTH, choose_folder, folder_row};
+use super::{
+    add::{DIALOG_WIDTH, choose_folder, folder_row},
+    update,
+};
 use crate::{
-    app,
+    app::{self, Luvea},
     icons::Lucide,
     model::Status,
     platform,
     settings::{Appearance, CONNECTIONS, Settings},
     theme,
+    update::{Checked, Updates},
 };
 use gpui_kit::{
-    App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         radio::{Radio, RadioGroup},
@@ -32,6 +36,7 @@ const APPEARANCES: [(Appearance, &str, Lucide); 3] = [
 ];
 
 struct Preferences {
+    updates: Entity<Updates>,
     starts_with_windows: bool,
     error: Option<SharedString>,
 }
@@ -80,6 +85,47 @@ fn toggle(
 fn save(cx: &mut Context<Preferences>, change: impl FnOnce(&mut Settings)) {
     app::update_settings(cx, change);
     cx.notify();
+}
+
+impl Preferences {
+    /// This version, and whether there is a newer one.
+    fn version(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let updates = self.updates.read(cx);
+        let checking = *updates.checked() == Checked::Now;
+        let found = updates.found().map(|r| r.version);
+        let text = match (updates.checked(), found) {
+            (Checked::Now, _) => "Checking for updates…".into(),
+            (Checked::Failed(why), _) => why.clone(),
+            (_, Some(version)) => format!("Luvea {version} is available."),
+            (Checked::UpToDate, None) => "This is the newest version.".into(),
+            (Checked::Never, None) => "Free and open source.".into(),
+        };
+        let button = if found.is_some() {
+            Button::new("see-update")
+                .label("See what's new")
+                .on_click(|_, window, cx| {
+                    window.close_dialog(cx);
+                    update::open(window, cx);
+                })
+        } else {
+            Button::new("check-updates")
+                .label("Check now")
+                .disabled(checking)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.updates.update(cx, Updates::check);
+                }))
+        };
+        h_flex()
+            .gap_4()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(concat!("Luvea ", env!("CARGO_PKG_VERSION")))
+                    .child(small(text, cx)),
+            )
+            .child(button.outline().small())
+    }
 }
 
 impl Render for Preferences {
@@ -151,6 +197,13 @@ impl Render for Preferences {
                     this.starts_with_windows = platform::starts_with_windows();
                 },
                 cx,
+            ))
+            .child(toggle(
+                "Check for updates",
+                "Once a day, on GitHub. Nothing is installed until you say so.",
+                s.check_updates,
+                |_, on, cx| save(cx, |s| s.check_updates = on),
+                cx,
             ));
 
         v_flex()
@@ -176,14 +229,7 @@ impl Render for Preferences {
                 let red = theme::pill(Status::Failed(""), cx).text;
                 v.child(div().text_size(px(13.)).text_color(red).child(e))
             })
-            .child(small(
-                concat!(
-                    "Luvea ",
-                    env!("CARGO_PKG_VERSION"),
-                    ". Free and open source."
-                ),
-                cx,
-            ))
+            .child(self.version(cx))
     }
 }
 
@@ -191,9 +237,14 @@ pub fn open(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let view = cx.new(|_| Preferences {
-        starts_with_windows: platform::starts_with_windows(),
-        error: None,
+    let updates = cx.global::<Luvea>().updates.clone();
+    let view = cx.new(|cx| {
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        Preferences {
+            updates,
+            starts_with_windows: platform::starts_with_windows(),
+            error: None,
+        }
     });
     window.open_dialog(cx, move |dialog, _, _| {
         dialog

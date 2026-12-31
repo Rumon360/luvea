@@ -5,6 +5,7 @@ use super::{
     PasteLinks, Pause, RefreshLink, Remove, Restart, Resume, SelectAll, Tabular, add, confirm,
     details, limits, preferences, queues,
     table::{ROW, Rows, category_icon},
+    update,
 };
 use crate::{
     app::{self, Luvea},
@@ -82,6 +83,7 @@ impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let downloads = cx.global::<Luvea>().downloads.clone();
         let power = cx.global::<Luvea>().power.clone();
+        let updates = cx.global::<Luvea>().updates.clone();
         let rows = Rows::new(downloads.clone(), cx);
         let table = cx.new(|cx| {
             TableState::new(rows, window, cx)
@@ -118,6 +120,7 @@ impl MainWindow {
             cx.observe_in(&power, window, |this, _, window, cx| {
                 this.show_countdown(window, cx);
             }),
+            cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe_window_bounds(window, |this, window, cx| this.fit(window, cx)),
             cx.observe_window_appearance(window, |_, _, cx| {
                 if app::settings(cx).appearance == Appearance::System {
@@ -401,11 +404,21 @@ impl MainWindow {
                     })
             }
         };
+        // Stays quietly here until it is wanted.
+        let found = cx.global::<Luvea>().updates.read(cx).found().is_some();
+        let update = found.then(|| {
+            SidebarMenuItem::new("Update available")
+                .icon(Icon::new(Lucide::CircleArrowUp).text_color(cx.theme().primary))
+                .on_click(|_, window, cx| update::open(window, cx))
+        });
         let settings = SidebarMenuItem::new("Settings")
             .icon(Icon::new(Lucide::Settings))
             .on_click(cx.listener(|this, _, w, cx| this.settings(&OpenSettings, w, cx)));
         let footer = SidebarItem::render(
-            SidebarMenu::new().child(settings).collapsed(collapsed),
+            SidebarMenu::new()
+                .children(update)
+                .child(settings)
+                .collapsed(collapsed),
             "sidebar-footer",
             window,
             cx,

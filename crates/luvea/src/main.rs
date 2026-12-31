@@ -11,6 +11,7 @@ mod settings;
 mod theme;
 mod tray;
 mod ui;
+mod update;
 
 use anyhow::{Context as _, Result};
 use gpui_kit::QuitMode;

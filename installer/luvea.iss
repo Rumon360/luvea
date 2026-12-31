@@ -55,8 +55,15 @@ Root: HKCU; Subkey: "{#RunKey}"; ValueType: none; ValueName: "Luvea"; Flags: don
 
 [Run]
 Filename: "{app}\luvea.exe"; Description: "Open Luvea"; Flags: nowait postinstall skipifsilent
+; An update from inside Luvea is silent and opens the new one.
+Filename: "{app}\luvea.exe"; Flags: nowait; Check: IsUpdate
 
 [Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|no}') = 'yes';
+end;
+
 // Downloads are saved as they arrive, so stopping Luvea loses nothing.
 procedure Stop(Exe: String);
 var

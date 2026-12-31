@@ -16,6 +16,7 @@ icon_assets!(
         ArrowDown,
         ArrowUp,
         CircleAlert,
+        CircleArrowUp,
         CircleCheck,
         CirclePause,
         CircleX,

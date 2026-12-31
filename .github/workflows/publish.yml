@@ -26,6 +26,8 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
       - name: Publish
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
         run: |
           version="${TAG#v}"
           cd files
@@ -33,6 +35,17 @@ jobs:
           test -f "Luvea-$version-x64-setup.exe"
           test -f "Luvea-$version-x86-setup.exe"
           sha256sum *.exe > SHA256SUMS.txt
+          # Luvea installs an update only with this signature.
+          if [ -z "$UPDATE_KEY" ]; then
+            echo "::error::Add the UPDATE_KEY secret, then run this again."
+            exit 1
+          fi
+          (umask 077; printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/key.pem")
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/key.pem" \
+            -in SHA256SUMS.txt -out SHA256SUMS.txt.sig
+          rm "$RUNNER_TEMP/key.pem"
+          openssl pkeyutl -verify -rawin -pubin -inkey ../crates/luvea/assets/update-key.pub.pem \
+            -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" * --clobber
           else

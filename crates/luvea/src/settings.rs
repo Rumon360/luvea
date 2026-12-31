@@ -40,6 +40,11 @@ pub struct Settings {
     pub speed_limit: Option<u64>,
     /// What the switch by the clock turns on.
     pub last_limit: u64,
+    pub check_updates: bool,
+    /// When the last check was answered, in seconds since 1970.
+    pub checked_updates: Option<u64>,
+    /// That check found a newer version.
+    pub update_waiting: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +59,9 @@ impl Default for Settings {
             window: None,
             speed_limit: None,
             last_limit: 1024 * 1024,
+            check_updates: true,
+            checked_updates: None,
+            update_waiting: false,
         }
     }
 }

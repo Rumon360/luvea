@@ -10,6 +10,7 @@ use crate::{
     theme,
     tray::{Command, Tray},
     ui::window::MainWindow,
+    update::{self, Updates},
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Bounds, Entity, Global,
@@ -26,6 +27,7 @@ pub const MIN_HEIGHT: f32 = 480.;
 pub struct Luvea {
     pub downloads: Entity<Downloads>,
     pub power: Entity<Power>,
+    pub updates: Entity<Updates>,
     pub settings: Settings,
     settings_path: PathBuf,
     window: Option<AnyWindowHandle>,
@@ -69,9 +71,13 @@ pub fn start(
     .detach();
 
     let power = cx.new(|_| Power::default());
+    let data = settings_path.parent().unwrap_or(&settings_path).to_owned();
+    let handle = runtime.handle().clone();
+    let updates = cx.new(|cx| Updates::new(handle, &data, cx));
     cx.set_global(Luvea {
         downloads,
         power,
+        updates,
         settings,
         settings_path,
         window: None,
@@ -198,6 +204,7 @@ fn closing(window: &mut gpui_kit::Window, cx: &mut App) {
     commit_removals(cx);
     // Nobody could see or stop it any more.
     power::cancel(cx);
+    update::cancel(cx);
 
     let app = cx.global::<Luvea>();
     if !app.settings.keep_running || app.tray.is_none() {

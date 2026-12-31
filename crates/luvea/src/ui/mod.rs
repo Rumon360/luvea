@@ -7,6 +7,7 @@ mod limits;
 mod preferences;
 mod queues;
 mod table;
+mod update;
 pub mod window;
 
 use gpui_kit::{App, FontFeatures, KeyBinding, Styled, actions};

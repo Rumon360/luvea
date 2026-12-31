@@ -78,6 +78,11 @@ fn keep_old_data(old: &Path, new: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where this program is.
+pub fn program_folder() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_owned())
+}
+
 /// Moves files to the Recycle Bin. Windows asks first when a drive has none.
 pub fn recycle(files: &[PathBuf]) -> Result<()> {
     if files.is_empty() {
