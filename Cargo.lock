@@ -4577,7 +4577,7 @@ dependencies = [
 
 [[package]]
 name = "luvea"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ed25519-compact",
@@ -4599,7 +4599,7 @@ dependencies = [
 
 [[package]]
 name = "luvea-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "luvea-engine",
  "luvea-testserver",
@@ -4611,7 +4611,7 @@ dependencies = [
 
 [[package]]
 name = "luvea-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "luvea-testserver",
@@ -4631,7 +4631,7 @@ dependencies = [
 
 [[package]]
 name = "luvea-testserver"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tokio",
 ]
