@@ -4562,7 +4562,7 @@ dependencies = [
 
 [[package]]
 name = "luvea"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -4580,7 +4580,7 @@ dependencies = [
 
 [[package]]
 name = "luvea-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "luvea-engine",
  "luvea-testserver",
@@ -4592,7 +4592,7 @@ dependencies = [
 
 [[package]]
 name = "luvea-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "luvea-testserver",
  "proptest",
@@ -4611,7 +4611,7 @@ dependencies = [
 
 [[package]]
 name = "luvea-testserver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tokio",
 ]

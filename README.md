@@ -22,7 +22,7 @@ Luvea was called Zipline up to version 0.1.0. Installing Luvea replaces Zipline 
 
 ## Get it
 
-Download the installer from the [latest release](https://github.com/Rumon360/zipline/releases/latest):
+Download the installer from the [latest release](https://github.com/Rumon360/luvea/releases/latest):
 
 - **x64-setup.exe** for most PCs (64-bit)
 - **x86-setup.exe** for older 32-bit PCs
@@ -42,8 +42,8 @@ To use it, copy a download link, open Luvea and press **Ctrl+V**.
 Install [Rust](https://rustup.rs), then run:
 
 ```
-git clone https://github.com/Rumon360/zipline.git
-cd zipline
+git clone https://github.com/Rumon360/luvea.git
+cd luvea
 cargo run --release -p luvea
 ```
 

@@ -12,8 +12,8 @@ AppId={#AppId}
 AppName=Luvea
 AppVersion={#AppVersion}
 AppPublisher=Luvea contributors
-AppPublisherURL=https://github.com/Rumon360/zipline
-AppSupportURL=https://github.com/Rumon360/zipline/issues
+AppPublisherURL=https://github.com/Rumon360/luvea
+AppSupportURL=https://github.com/Rumon360/luvea/issues
 VersionInfoVersion={#AppVersion}
 ; For this user only, so Windows doesn't ask for an administrator.
 PrivilegesRequired=lowest
