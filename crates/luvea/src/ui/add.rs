@@ -1,5 +1,6 @@
 //! The "Add downloads" and "Refresh link" dialogs.
 
+use super::queues;
 use crate::{
     app,
     downloads::Downloads,
@@ -13,16 +14,17 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        menu::{DropdownMenu as _, PopupMenuItem},
+        radio::{Radio, RadioGroup},
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     px,
 };
-use luvea_engine::{DownloadId, NewDownload, RequestDetails, clean_file_name};
+use luvea_engine::{DownloadId, MAIN, NewDownload, QueueId, RequestDetails, clean_file_name};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -30,21 +32,21 @@ use std::{
 
 pub const DIALOG_WIDTH: f32 = 520.;
 
-fn field(label: &'static str, input: impl IntoElement) -> impl IntoElement {
+pub fn field(label: &'static str, input: impl IntoElement) -> impl IntoElement {
     v_flex()
         .gap_1p5()
         .child(div().text_size(px(13.)).font_medium().child(label))
         .child(input)
 }
 
-fn note(text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
+pub fn note(text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
     div()
         .text_size(px(13.))
         .text_color(color)
         .child(text.into())
 }
 
-fn error_note(text: SharedString, cx: &App) -> impl IntoElement {
+pub fn error_note(text: SharedString, cx: &App) -> impl IntoElement {
     note(text, theme::pill(Status::Failed(""), cx).text)
 }
 
@@ -52,7 +54,7 @@ fn clipboard(cx: &App) -> Option<String> {
     clipboard_links(&cx.read_from_clipboard()?.text()?)
 }
 
-fn buttons(primary: Button, submit: impl Fn(&mut App) -> bool + 'static) -> impl IntoElement {
+pub fn buttons(primary: Button, submit: impl Fn(&mut App) -> bool + 'static) -> impl IntoElement {
     h_flex()
         .w_full()
         .justify_end()
@@ -125,13 +127,19 @@ struct AddForm {
     links: Entity<TextareaState>,
     name: Entity<InputState>,
     folder: PathBuf,
-    start: bool,
+    /// Where it waits, unless it starts now.
+    queue: Option<QueueId>,
     error: Option<SharedString>,
     _changes: Subscription,
 }
 
 impl AddForm {
-    fn new(downloads: Entity<Downloads>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        downloads: Entity<Downloads>,
+        queue: Option<QueueId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filled = clipboard(cx).unwrap_or_default();
         let links = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -152,7 +160,7 @@ impl AddForm {
             links,
             name,
             folder: app::folder(cx),
-            start: true,
+            queue,
             error: None,
             _changes: changes,
         }
@@ -162,6 +170,54 @@ impl AddForm {
         self.error = Some(text.into());
         cx.notify();
         false
+    }
+
+    /// Now, or in which queue.
+    fn when(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choice = RadioGroup::horizontal("when")
+            .gap_6()
+            .selected_index(Some(usize::from(self.queue.is_some())))
+            .children([
+                Radio::new("now").label("Start now"),
+                Radio::new("later").label("Add to queue"),
+            ])
+            .on_change(cx.listener(|this, ix: &usize, _, cx| {
+                this.queue = (*ix == 1).then_some(this.queue.unwrap_or(MAIN));
+                cx.notify();
+            }));
+        let all = self.downloads.read(cx).queues();
+        let chosen = self.queue.and_then(|id| all.iter().find(|q| q.id == id));
+        let pick = chosen.filter(|_| all.len() > 1).map(|q| {
+            let queues: Vec<_> = all.iter().map(|q| (q.id, q.plan.name.clone())).collect();
+            let (form, current) = (cx.entity().downgrade(), q.id);
+            Button::new("queue")
+                .outline()
+                .small()
+                .label(q.plan.name.clone())
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    queues.iter().fold(menu, |menu, (id, name)| {
+                        let (form, id) = (form.clone(), *id);
+                        menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(id == current)
+                                .on_click(move |_, _, cx| {
+                                    form.update(cx, |f, cx| {
+                                        f.queue = Some(id);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }),
+                        )
+                    })
+                })
+        });
+        let text = chosen.map(queues::waiting_text);
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_1p5()
+            .child(h_flex().min_h(px(28.)).gap_3().child(choice).children(pick))
+            .children(text.map(|t| note(t, muted)))
     }
 
     /// True when the dialog can close.
@@ -184,7 +240,7 @@ impl AddForm {
             let new = NewDownload {
                 name: name.clone(),
                 connections: Some(connections),
-                start: self.start,
+                queue: self.queue,
                 ..NewDownload::new(url, &self.folder)
             };
             self.downloads.update(cx, |d, cx| d.add(new, cx));
@@ -237,23 +293,21 @@ impl Render for AddForm {
                 ))
             })
             .child(field("Save to", folder_row(&self.folder, change, cx)))
-            .child(
-                Checkbox::new("start")
-                    .label("Start now")
-                    .checked(self.start)
-                    .on_change(cx.listener(|this, on: &bool, _, cx| {
-                        this.start = *on;
-                        cx.notify();
-                    })),
-            )
+            .child(self.when(cx))
     }
 }
 
-pub fn open_add(downloads: Entity<Downloads>, window: &mut Window, cx: &mut App) {
+/// `queue` is the one on screen, most likely where a new download should go.
+pub fn open_add(
+    downloads: Entity<Downloads>,
+    queue: Option<QueueId>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let form = cx.new(|cx| AddForm::new(downloads, window, cx));
+    let form = cx.new(|cx| AddForm::new(downloads, queue, window, cx));
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {

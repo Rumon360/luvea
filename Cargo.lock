@@ -4566,6 +4566,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
+ "jiff 1.1.1",
  "luvea-engine",
  "serde",
  "serde_json",

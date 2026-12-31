@@ -3,7 +3,9 @@
 mod add;
 mod confirm;
 mod details;
+mod limits;
 mod preferences;
+mod queues;
 mod table;
 pub mod window;
 

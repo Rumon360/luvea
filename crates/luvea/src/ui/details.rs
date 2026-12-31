@@ -82,6 +82,8 @@ pub fn render(d: &DownloadInfo, downloads: &Downloads, cx: &App) -> impl IntoEle
         Some(false) => "No. Pausing starts this file again",
         None => "Not known yet",
     };
+    let queue = d.queue.and_then(|id| downloads.queue(id));
+    let queue = queue.map(|q| q.plan.name.clone());
     let facts = v_flex()
         .flex_1()
         .min_w_0()
@@ -89,7 +91,11 @@ pub fn render(d: &DownloadInfo, downloads: &Downloads, cx: &App) -> impl IntoEle
         .child(fact("Size", amount, cx))
         .child(fact("Folder", d.dir.display().to_string(), cx))
         .child(fact("Link", d.url.to_string(), cx))
-        .when(!finished, |f| f.child(fact("Can resume", resumable, cx)));
+        .when(!finished, |f| f.child(fact("Can resume", resumable, cx)))
+        .when_some(queue, |f, name| f.child(fact("Queue", name, cx)))
+        .when_some(d.limit.filter(|_| !finished), |f, limit| {
+            f.child(fact("Limit", format::limit(limit), cx))
+        });
 
     v_flex()
         .flex_none()

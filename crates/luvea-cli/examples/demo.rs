@@ -2,7 +2,9 @@
 //! keeps serving the files: `demo <folder>`. Afterwards start Luvea with
 //! `LUVEA_DATA` set to `<folder>\data`.
 
-use luvea_engine::{DownloadId, Engine, EngineConfig, NewDownload, Settings, State};
+use luvea_engine::{
+    DownloadId, Engine, EngineConfig, MAIN, NewDownload, Plan, Schedule, Settings, State,
+};
 use luvea_testserver::{Behaviour, TestServer, sample};
 use std::{path::PathBuf, time::Duration};
 
@@ -56,6 +58,29 @@ async fn main() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+    let night = Plan {
+        schedule: Some(Schedule {
+            start: 60,
+            stop: Some(7 * 60),
+            days: [true; 7],
+        }),
+        ..Plan::new("Night")
+    };
+    let night = engine.add_queue(night).unwrap();
+    for (name, mb, queue) in [
+        ("rust-course-videos.zip", 640, MAIN),
+        ("ambient-collection.flac", 210, MAIN),
+        ("map-of-europe.pdf", 58, MAIN),
+        ("game-assets-4k.7z", 700, night),
+        ("open-dataset-2026.csv", 320, night),
+    ] {
+        let id = add(name, mb, slow(MB)).await;
+        while engine.get(id).unwrap().total.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        engine.pause(id).await.unwrap();
+        engine.enqueue(id, Some(queue)).await.unwrap();
+    }
     let expired = add("project-backup.7z", 90, slow(MB)).await;
     let paused = add("travel-documentary-4k.mkv", 420, slow(4 * MB)).await;
     add("blender-4.5-windows-x64.zip", 380, slow(700 * 1024)).await;
@@ -63,7 +88,7 @@ async fn main() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     engine.pause(paused).await.unwrap();
     engine.pause(expired).await.unwrap();
-    servers[6].change(|b| b.status = Some(403));
+    servers[11].change(|b| b.status = Some(403));
     engine.resume(expired).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     for d in engine.list() {

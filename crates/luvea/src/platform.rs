@@ -8,14 +8,24 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0},
+        Globalization::{GetLocaleInfoEx, LOCALE_SSHORTTIME},
+        Security::{
+            AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
+            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        },
         System::{
             Com::CoTaskMemFree,
+            Power::SetSuspendState,
             Registry::{
                 HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
                 RegSetKeyValueW,
             },
-            Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject},
+            Shutdown::{EWX_POWEROFF, ExitWindowsEx, SHTDN_REASON_FLAG_PLANNED},
+            Threading::{
+                CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent,
+                WaitForSingleObject,
+            },
         },
         UI::{
             Shell::{
@@ -106,6 +116,53 @@ pub fn alert(text: &str) {
             MB_OK | MB_ICONERROR,
         );
     }
+}
+
+/// Windows only lets a program do this after asking for the right to.
+fn allow_power_changes() -> Result<()> {
+    // SAFETY: the token is closed, and the structures outlive the calls.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )?;
+        let mut wanted = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            ..Default::default()
+        };
+        wanted.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        let done = LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut wanted.Privileges[0].Luid)
+            .and_then(|()| AdjustTokenPrivileges(token, false, Some(&wanted), 0, None, None));
+        CloseHandle(token).ok();
+        Ok(done?)
+    }
+}
+
+pub fn sleep() -> Result<()> {
+    allow_power_changes()?;
+    // SAFETY: takes plain values. Returns once the PC is awake again.
+    if unsafe { SetSuspendState(0, 0, 0) } == 0 {
+        bail!(windows::core::Error::from_thread());
+    }
+    Ok(())
+}
+
+/// Other programs may still ask to save or refuse. None are forced to close.
+pub fn shut_down() -> Result<()> {
+    allow_power_changes()?;
+    // SAFETY: takes plain values.
+    unsafe { ExitWindowsEx(EWX_POWEROFF, SHTDN_REASON_FLAG_PLANNED)? };
+    Ok(())
+}
+
+/// Whether Windows shows 13:00 rather than 1:00 PM.
+pub fn uses_24_hours() -> bool {
+    let mut format = [0; 80];
+    // SAFETY: writes at most the given length.
+    let len = unsafe { GetLocaleInfoEx(None, LOCALE_SSHORTTIME, Some(&mut format)) };
+    len <= 0 || format.contains(&u16::from(b'H'))
 }
 
 pub fn animations_enabled() -> bool {
@@ -250,6 +307,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(recycle(&[dir.path().join("missing.bin")]).is_err());
         assert!(recycle(&[]).is_ok());
+    }
+
+    #[test]
+    fn may_change_power() {
+        allow_power_changes().unwrap();
+        uses_24_hours();
     }
 
     #[test]

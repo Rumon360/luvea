@@ -3,7 +3,7 @@
 use super::{
     Add, CONTEXT, CloseDetails, CopyLink, DeleteFile, Find, Open, OpenFolder, OpenSettings,
     PasteLinks, Pause, RefreshLink, Remove, Restart, Resume, SelectAll, Tabular, add, confirm,
-    details, preferences,
+    details, limits, preferences, queues,
     table::{ROW, Rows, category_icon},
 };
 use crate::{
@@ -16,15 +16,17 @@ use crate::{
     theme,
 };
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-    Subscription, Window,
+    Anchor, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Collapsible, FocusableExt as _, Icon, Sizable as _, Size, StyledExt as _,
         TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
+        dialog::DialogId,
         h_flex,
         input::{Input, InputEvent, InputState},
+        menu::DropdownMenu as _,
         notification::Notification,
         sidebar::{Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem},
         table::{DataTable, TableEvent, TableState},
@@ -34,7 +36,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use luvea_engine::{DownloadId, DownloadInfo, FailureKind, State};
+use luvea_engine::{DownloadId, DownloadInfo, FailureKind, QueueId, State};
+use std::rc::Rc;
 
 /// Below this the sidebar shows icons only.
 const WIDE: f32 = 960.;
@@ -70,12 +73,15 @@ pub struct MainWindow {
     search: Entity<InputState>,
     /// The download in the details panel.
     shown: Option<DownloadId>,
+    /// The open countdown to sleep or shutdown.
+    countdown: Option<DialogId>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let downloads = cx.global::<Luvea>().downloads.clone();
+        let power = cx.global::<Luvea>().power.clone();
         let rows = Rows::new(downloads.clone(), cx);
         let table = cx.new(|cx| {
             TableState::new(rows, window, cx)
@@ -96,7 +102,7 @@ impl MainWindow {
                         this.table.update(cx, |_, cx| cx.notify());
                         cx.notify();
                     }
-                    Change::Ended(_) => {}
+                    Change::Ended(_) | Change::QueueFinished(_) => {}
                     Change::Error(text) => window
                         .push_notification(Notification::error(text.clone()).autohide(false), cx),
                 },
@@ -108,6 +114,9 @@ impl MainWindow {
                     this.table.update(cx, |t, _| t.delegate_mut().search = text);
                     this.rebuild(cx);
                 }
+            }),
+            cx.observe_in(&power, window, |this, _, window, cx| {
+                this.show_countdown(window, cx);
             }),
             cx.observe_window_bounds(window, |this, window, cx| this.fit(window, cx)),
             cx.observe_window_appearance(window, |_, _, cx| {
@@ -122,10 +131,22 @@ impl MainWindow {
             table,
             search,
             shown: None,
+            countdown: None,
             _subscriptions: subscriptions,
         };
         this.fit(window, cx);
+        // The dialog layer isn't there until the window has been built.
+        cx.defer_in(window, |this, window, cx| this.show_countdown(window, cx));
         this
+    }
+
+    fn show_countdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let counting = cx.global::<Luvea>().power.read(cx).counting().is_some();
+        if counting && self.countdown.is_none() {
+            self.countdown = queues::countdown(window, cx);
+        } else if !counting && let Some(id) = self.countdown.take() {
+            window.close_dialog_by_id(id, cx);
+        }
     }
 
     /// Leaves out the least useful column when there is no room for it.
@@ -167,6 +188,12 @@ impl MainWindow {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        if let Filter::Queue(id) = self.table.read(cx).delegate().filter
+            && self.downloads.read(cx).queue(id).is_none()
+        {
+            self.table
+                .update(cx, |t, _| t.delegate_mut().filter = Filter::All);
+        }
         self.table.update(cx, |t, cx| {
             t.delegate_mut().rebuild(cx);
             t.refresh(cx);
@@ -200,14 +227,14 @@ impl MainWindow {
     }
 
     fn add(&mut self, _: &Add, window: &mut Window, cx: &mut Context<Self>) {
-        add::open_add(self.downloads.clone(), window, cx);
+        add::open_add(self.downloads.clone(), self.queue_shown(cx), window, cx);
     }
 
     /// Opens the Add dialog, which reads the clipboard itself.
     fn paste(&mut self, _: &PasteLinks, window: &mut Window, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|c| c.text());
         if text.is_some_and(|t| clipboard_links(&t).is_some()) {
-            add::open_add(self.downloads.clone(), window, cx);
+            add::open_add(self.downloads.clone(), self.queue_shown(cx), window, cx);
         } else {
             window.push_notification(
                 Notification::info(
@@ -220,12 +247,12 @@ impl MainWindow {
     }
 
     fn resume(&mut self, _: &Resume, _: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selected_in(&[State::Paused, State::Failed], cx);
+        let ids = self.selected_in(&[State::Paused, State::Failed, State::Queued], cx);
         self.downloads.update(cx, |d, cx| d.resume(ids, cx));
     }
 
     fn pause(&mut self, _: &Pause, _: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selected_in(&[State::Active], cx);
+        let ids = self.selected_in(&[State::Active, State::Queued], cx);
         self.downloads.update(cx, |d, cx| d.pause(ids, cx));
     }
 
@@ -328,10 +355,20 @@ impl MainWindow {
         let types = Category::ALL.map(|c| (Filter::Category(c), c.label(), category_icon(c)));
         let current = self.table.read(cx).delegate().filter;
         let muted = cx.theme().muted_foreground;
-        let mut item = |(filter, label, icon): (Filter, &'static str, Lucide)| {
+        let queues: Vec<_> = (self.downloads.read(cx).queues().iter())
+            .map(|q| {
+                let icon = if q.running {
+                    Lucide::Play
+                } else {
+                    Lucide::ListOrdered
+                };
+                (Filter::Queue(q.id), q.plan.name.clone().into(), icon)
+            })
+            .collect();
+        let mut item = |(filter, label, icon): (Filter, SharedString, Lucide)| {
             let rows = self.downloads.read(cx).rows();
             let n = rows.iter().filter(|d| filter.matches(d)).count();
-            SidebarMenuItem::new(label)
+            SidebarMenuItem::new(label.clone())
                 .icon(Icon::new(icon))
                 .active(filter == current)
                 .accessibility_label(format!("{label}, {n}"))
@@ -346,8 +383,24 @@ impl MainWindow {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter, cx)))
         };
-        let views = views.map(&mut item);
-        let types = types.map(&mut item);
+        let views = views.map(|(f, label, icon)| item((f, label.into(), icon)));
+        let types = types.map(|(f, label, icon)| item((f, label.into(), icon)));
+        let queues: Vec<_> = queues.into_iter().map(&mut item).collect();
+        let new_queue = {
+            let downloads = self.downloads.clone();
+            move |_: &mut Window, _: &mut App| {
+                let downloads = downloads.clone();
+                Button::new("new-queue")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Lucide::Plus))
+                    .tooltip("New queue")
+                    .accessibility_label("New queue")
+                    .on_click(move |_, window, cx| {
+                        queues::open(downloads.clone(), None, Vec::new(), window, cx);
+                    })
+            }
+        };
         let settings = SidebarMenuItem::new("Settings")
             .icon(Icon::new(Lucide::Settings))
             .on_click(cx.listener(|this, _, w, cx| this.settings(&OpenSettings, w, cx)));
@@ -366,10 +419,23 @@ impl MainWindow {
                 px(0.),
             ))
             .child(Section(
+                SidebarGroup::new("Queues")
+                    .suffix(new_queue)
+                    .child(SidebarMenu::new().children(queues)),
+                px(12.),
+            ))
+            .child(Section(
                 SidebarGroup::new("Types").child(SidebarMenu::new().children(types)),
                 px(12.),
             ))
-            .footer(div().w_full().child(footer))
+            .footer(
+                div()
+                    .w_full()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .child(footer),
+            )
     }
 
     /// Search on the left, actions on the right. Actions for the selection
@@ -403,7 +469,7 @@ impl MainWindow {
                         .child(format!("{} selected", chosen.len())),
                 )
             })
-            .when(any(&[State::Paused, State::Failed]), |t| {
+            .when(any(&[State::Paused, State::Failed, State::Queued]), |t| {
                 t.child(
                     tool("resume", Lucide::Play, "Resume")
                         .on_click(cx.listener(|this, _, w, cx| this.resume(&Resume, w, cx))),
@@ -430,11 +496,42 @@ impl MainWindow {
             )
     }
 
+    fn queue_shown(&self, cx: &App) -> Option<QueueId> {
+        match self.table.read(cx).delegate().filter {
+            Filter::Queue(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn queue_bar(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let id = self.queue_shown(cx)?;
+        let downloads = self.downloads.read(cx);
+        let empty = !downloads.rows().iter().any(|d| d.queue == Some(id));
+        let chosen = self.selected(cx).iter().map(|d| d.id).collect();
+        let q = downloads.queue(id)?;
+        Some(queues::bar(q, empty, chosen, &self.downloads, cx))
+    }
+
     fn status(&self, cx: &App) -> impl IntoElement + use<> {
         let rows = self.downloads.read(cx).rows();
         let active: Vec<_> = rows.iter().filter(|d| d.state == State::Active).collect();
         let speed: u64 = active.iter().map(|d| d.speed).sum();
+        let current = app::settings(cx).speed_limit;
+        let label = match current {
+            Some(limit) => format!("Limit {}", format::limit(limit)),
+            None => "No speed limit".into(),
+        };
+        let choose: limits::Choose = Rc::new(app::set_speed_limit);
         let t = cx.theme();
+        let limit = Button::new("speed-limit")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(Lucide::Gauge))
+            .label(label)
+            .text_color(t.muted_foreground)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                limits::menu(menu, current, &choose)
+            });
         h_flex()
             .flex_none()
             .h(px(28.))
@@ -454,6 +551,8 @@ impl MainWindow {
                         .child(format!("{} total", format::speed(speed)))
                 }
             })
+            .child(div().flex_1())
+            .child(limit)
     }
 
     fn title_bar(&self) -> impl IntoElement + use<> {
@@ -494,6 +593,7 @@ impl Render for MainWindow {
             .p_4()
             .gap_4()
             .child(self.toolbar(cx))
+            .children(self.queue_bar(cx))
             .child(
                 div()
                     .flex_1()

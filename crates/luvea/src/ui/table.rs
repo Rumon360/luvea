@@ -2,6 +2,7 @@
 
 use super::{
     CopyLink, DeleteFile, Open, OpenFolder, Pause, RefreshLink, Remove, Restart, Resume, Tabular,
+    limits, queues,
 };
 use crate::{
     downloads::Downloads,
@@ -17,7 +18,7 @@ use gpui_kit::{
     base::SelectionKey,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
-        menu::PopupMenu,
+        menu::{PopupMenu, PopupMenuItem},
         progress::Progress,
         table::{Column, ColumnSort, TableDelegate, TableState},
         tooltip::Tooltip,
@@ -28,7 +29,10 @@ use gpui_kit::{
     px,
 };
 use luvea_engine::{DownloadId, DownloadInfo, State};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub const ROW: f32 = 44.;
 
@@ -101,6 +105,7 @@ pub fn status_pill(status: Status, cx: &App) -> impl IntoElement {
     let icon = match status {
         Status::Connecting => Lucide::LoaderCircle,
         Status::Downloading => Lucide::Download,
+        Status::Queued => Lucide::Clock,
         Status::Paused => Lucide::CirclePause,
         Status::Finished => Lucide::CircleCheck,
         Status::Attention(_) => Lucide::TriangleAlert,
@@ -160,7 +165,7 @@ impl TableDelegate for Rows {
     fn column(&self, ix: usize, _: &App) -> Column {
         let (by, key, name, width) = COLUMNS[ix];
         let sort = match self.sort {
-            s if s.by != by => ColumnSort::Default,
+            s if s.by != by || model::in_queue_order(self.filter, s) => ColumnSort::Default,
             s if s.descending => ColumnSort::Descending,
             _ => ColumnSort::Ascending,
         };
@@ -267,7 +272,7 @@ impl TableDelegate for Rows {
         &mut self,
         row: usize,
         menu: PopupMenu,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         let Some(d) = self.row(row, cx) else {
@@ -275,18 +280,49 @@ impl TableDelegate for Rows {
         };
         let finished = d.state == State::Finished;
         let active = d.state == State::Active;
+        let resume = if d.state == State::Queued {
+            "Start now"
+        } else {
+            "Resume"
+        };
+        let (queue, limit) = (d.queue, d.limit);
         let again = if finished {
             "Download again"
         } else {
             "Restart"
         };
+        let table = cx.entity();
+        // Read when an item is chosen: by then the row clicked is selected.
+        let chosen: queues::Chosen = Rc::new(move |cx| {
+            let table = table.read(cx);
+            (table.selected_rows(cx).into_iter())
+                .filter_map(|row| Some(table.delegate().row(row, cx)?.id))
+                .collect()
+        });
+        let downloads = self.downloads.clone();
+        let choose: limits::Choose = Rc::new({
+            let (downloads, chosen) = (downloads.clone(), chosen.clone());
+            move |limit, cx| {
+                let ids = chosen(cx);
+                downloads.update(cx, |d, cx| d.limit(&ids, limit, cx));
+            }
+        });
+        let to_queue = PopupMenu::build(window, cx, move |menu, _, cx| {
+            queues::menu(menu, &downloads, &chosen, queue, cx)
+        });
+        let slower = PopupMenu::build(window, cx, move |menu, _, _| {
+            limits::menu(menu, limit, &choose)
+        });
+        let to_queue = PopupMenuItem::submenu("Move to queue", to_queue);
+        let slower = PopupMenuItem::submenu("Limit speed", slower);
         menu.min_w(px(200.))
             .menu_with_disabled("Open", Box::new(Open), !finished)
             .menu("Open folder", Box::new(OpenFolder))
             .separator()
-            .when(!finished && !active, |m| m.menu("Resume", Box::new(Resume)))
+            .when(!finished && !active, |m| m.menu(resume, Box::new(Resume)))
             .when(active, |m| m.menu("Pause", Box::new(Pause)))
             .menu(again, Box::new(Restart))
+            .when(!finished, |m| m.separator().item(to_queue).item(slower))
             .separator()
             .menu("Copy link", Box::new(CopyLink))
             .when(!finished, |m| {
@@ -308,6 +344,12 @@ impl TableDelegate for Rows {
                 Lucide::Download,
                 "No downloads yet".to_owned(),
                 "Copy a link, then select Add or press Ctrl+V.",
+            )
+        } else if search.is_empty() && matches!(self.filter, Filter::Queue(_)) {
+            (
+                Lucide::ListOrdered,
+                "This queue is empty".to_owned(),
+                "Right-click a download and choose Move to queue, or pick it when you add one.",
             )
         } else if !search.is_empty() {
             (

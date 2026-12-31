@@ -5,6 +5,7 @@ use crate::{
     format,
     model::{Status, display_name},
     platform,
+    power::{self, Power},
     settings::{Settings, WindowPlace},
     theme,
     tray::{Command, Tray},
@@ -24,6 +25,7 @@ pub const MIN_HEIGHT: f32 = 480.;
 
 pub struct Luvea {
     pub downloads: Entity<Downloads>,
+    pub power: Entity<Power>,
     pub settings: Settings,
     settings_path: PathBuf,
     window: Option<AnyWindowHandle>,
@@ -52,13 +54,24 @@ pub fn start(
     let downloads = cx.new(|cx| Downloads::new(engine, cx));
     cx.subscribe(&downloads, |downloads, change, cx| match change {
         Change::Ended(id) => notify_ended(&downloads, *id, cx),
-        Change::List | Change::Progress => update_tray(&downloads, cx),
+        Change::List => {
+            update_tray(&downloads, cx);
+            check_power(&downloads, cx);
+        }
+        Change::Progress => update_tray(&downloads, cx),
+        Change::QueueFinished(then) => {
+            let (power, then) = (cx.global::<Luvea>().power.clone(), *then);
+            power.update(cx, |p, _| p.want(then));
+            check_power(&downloads, cx);
+        }
         Change::Error(_) => {}
     })
     .detach();
 
+    let power = cx.new(|_| Power::default());
     cx.set_global(Luvea {
         downloads,
+        power,
         settings,
         settings_path,
         window: None,
@@ -66,6 +79,8 @@ pub fn start(
         tray,
         _runtime: runtime,
     });
+
+    show_limit(cx);
 
     cx.on_system_notification_response(|response, cx| {
         let id = response.tag.strip_prefix("download-");
@@ -87,12 +102,13 @@ pub fn start(
                 let downloads = cx.global::<Luvea>().downloads.clone();
                 match command {
                     Command::Open => show(cx),
-                    Command::PauseAll => downloads.update(cx, |d, cx| {
-                        d.pause(d.ids(State::Active), cx);
-                    }),
-                    Command::ResumeAll => downloads.update(cx, |d, cx| {
-                        d.resume(d.ids(State::Paused), cx);
-                    }),
+                    Command::PauseAll => downloads.update(cx, Downloads::pause_all),
+                    Command::ResumeAll => downloads.update(cx, Downloads::resume_all),
+                    Command::ToggleLimit => {
+                        let s = self::settings(cx);
+                        let limit = s.speed_limit.is_none().then_some(s.last_limit);
+                        set_speed_limit(limit, cx);
+                    }
                     Command::Quit => quit(cx),
                 }
             });
@@ -161,7 +177,7 @@ fn window_bounds(place: Option<WindowPlace>, cx: &App) -> WindowBounds {
             };
         }
     }
-    WindowBounds::centered(None, size(px(1080.), px(680.)), cx)
+    WindowBounds::centered(None, size(px(1080.), px(720.)), cx)
 }
 
 fn closing(window: &mut gpui_kit::Window, cx: &mut App) {
@@ -180,6 +196,8 @@ fn closing(window: &mut gpui_kit::Window, cx: &mut App) {
     });
     cx.update_global::<Luvea, _>(|app, _| app.window = None);
     commit_removals(cx);
+    // Nobody could see or stop it any more.
+    power::cancel(cx);
 
     let app = cx.global::<Luvea>();
     if !app.settings.keep_running || app.tray.is_none() {
@@ -239,6 +257,36 @@ pub fn settings(cx: &App) -> &Settings {
 
 pub fn folder(cx: &App) -> PathBuf {
     (settings(cx).folder.clone()).unwrap_or_else(platform::downloads_folder)
+}
+
+pub fn set_speed_limit(limit: Option<u64>, cx: &mut App) {
+    update_settings(cx, |s| {
+        s.speed_limit = limit;
+        s.last_limit = limit.unwrap_or(s.last_limit);
+    });
+    let downloads = cx.global::<Luvea>().downloads.clone();
+    downloads.update(cx, |d, cx| {
+        d.engine().set_speed_limit(limit);
+        cx.notify();
+    });
+    show_limit(cx);
+}
+
+fn show_limit(cx: &App) {
+    let app = cx.global::<Luvea>();
+    if let Some(tray) = &app.tray {
+        let s = &app.settings;
+        tray.show_limit(&format::limit(s.last_limit), s.speed_limit.is_some());
+    }
+}
+
+/// Opens the window for the countdown, so it can be seen and stopped.
+fn check_power(downloads: &Entity<Downloads>, cx: &mut App) {
+    let any_active = !downloads.read(cx).ids(State::Active).is_empty();
+    let power = cx.global::<Luvea>().power.clone();
+    if power.update(cx, |p, cx| p.downloads_changed(any_active, cx)) {
+        show(cx);
+    }
 }
 
 fn update_tray(downloads: &Entity<Downloads>, cx: &mut App) {

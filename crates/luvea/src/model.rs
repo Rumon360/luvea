@@ -1,6 +1,6 @@
 //! What the list shows and in which order. No interface code here.
 
-use luvea_engine::{DownloadInfo, FailureKind, State};
+use luvea_engine::{DownloadInfo, FailureKind, Queue, QueueId, Schedule, State, Then};
 use std::cmp::Ordering;
 use url::Url;
 
@@ -8,6 +8,8 @@ use url::Url;
 pub enum Status {
     Connecting,
     Downloading,
+    /// Waiting for its turn in a queue.
+    Queued,
     Paused,
     Finished,
     /// Something the user can put right.
@@ -22,6 +24,7 @@ impl Status {
             (State::Finished, _) => Self::Finished,
             (State::Active, _) if d.connections == 0 => Self::Connecting,
             (State::Active, _) => Self::Downloading,
+            (State::Queued, _) => Self::Queued,
             (State::Paused | State::Failed, Some(kind)) => match kind {
                 FailureKind::LinkExpired => Self::Attention("Link expired"),
                 FailureKind::FileChanged => Self::Attention("File changed"),
@@ -40,6 +43,7 @@ impl Status {
         match self {
             Self::Connecting => "Connecting",
             Self::Downloading => "Downloading",
+            Self::Queued => "Queued",
             Self::Paused => "Paused",
             Self::Finished => "Finished",
             Self::Attention(text) | Self::Failed(text) => text,
@@ -119,6 +123,7 @@ pub enum Filter {
     Finished,
     Failed,
     Category(Category),
+    Queue(QueueId),
 }
 
 impl Filter {
@@ -130,8 +135,85 @@ impl Filter {
             Self::Finished => Status::of(d) == Status::Finished,
             Self::Failed => matches!(Status::of(d), Status::Failed(_) | Status::Attention(_)),
             Self::Category(c) => Category::of(&display_name(d)) == c,
+            Self::Queue(id) => d.queue == Some(id),
         }
     }
+}
+
+/// `01:30`, or `1:30 AM` on PCs that show time that way.
+pub fn clock(minutes: u32, hours_24: bool) -> String {
+    let (h, m) = (minutes / 60 % 24, minutes % 60);
+    if hours_24 {
+        return format!("{h:02}:{m:02}");
+    }
+    let half = if h < 12 { "AM" } else { "PM" };
+    format!("{}:{m:02} {half}", (h + 11) % 12 + 1)
+}
+
+pub const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+fn days(on: [bool; 7]) -> String {
+    match on {
+        [true, true, true, true, true, true, true] => "every day".into(),
+        [true, true, true, true, true, false, false] => "Monday to Friday".into(),
+        _ => {
+            let names: Vec<_> = (DAYS.iter().zip(on))
+                .filter(|(_, on)| *on)
+                .map(|(day, _)| *day)
+                .collect();
+            names.join(", ")
+        }
+    }
+}
+
+/// `Starts at 01:00 every day`.
+pub fn schedule_text(s: &Schedule, hours_24: bool) -> String {
+    let mut text = format!("Starts at {} {}", clock(s.start, hours_24), days(s.days));
+    if let Some(stop) = s.stop {
+        text += &format!(", stops at {}", clock(stop, hours_24));
+    }
+    text
+}
+
+/// What a queue is doing, or what makes it start.
+pub fn queue_text(q: &Queue, hours_24: bool) -> String {
+    let mut text = if q.running {
+        let mut text = format!("Running, {} at once", q.plan.parallel);
+        if let Some(stop) = q.plan.schedule.and_then(|s| s.stop) {
+            text += &format!(" until {}", clock(stop, hours_24));
+        }
+        text
+    } else {
+        match &q.plan.schedule {
+            Some(s) => schedule_text(s, hours_24),
+            None => "Stopped".into(),
+        }
+    };
+    text += match q.plan.then {
+        Then::Nothing => "",
+        Then::Sleep => ". The PC sleeps after it",
+        Then::ShutDown => ". The PC shuts down after it",
+    };
+    text
+}
+
+/// Too slow to be useful, and most likely a typing mistake.
+const SLOWEST: f64 = 10. * 1024.;
+
+/// Reads `2`, `1.5 MB/s` or `500 kb` as bytes per second. MB if not said.
+pub fn read_speed(text: &str) -> Option<u64> {
+    let text = text.trim().to_lowercase().replace(',', ".");
+    let text = text.strip_suffix("/s").unwrap_or(&text).trim_end();
+    let split = text.find(|c: char| c != '.' && !c.is_ascii_digit());
+    let (number, unit) = text.split_at(split.unwrap_or(text.len()));
+    let unit = match unit.trim() {
+        "k" | "kb" => 1024.,
+        "" | "m" | "mb" => 1024. * 1024.,
+        "g" | "gb" => 1024. * 1024. * 1024.,
+        _ => return None,
+    };
+    let speed = number.parse::<f64>().ok()? * unit;
+    (SLOWEST..1e12).contains(&speed).then_some(speed as u64)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -199,6 +281,11 @@ impl Sort {
     }
 }
 
+/// A queue shows what goes first, unless a column was chosen.
+pub fn in_queue_order(filter: Filter, sort: Sort) -> bool {
+    matches!(filter, Filter::Queue(_)) && sort == Sort::default()
+}
+
 /// Positions in `all` of the rows to show, in order.
 pub fn visible(all: &[DownloadInfo], filter: Filter, search: &str, sort: Sort) -> Vec<usize> {
     let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
@@ -213,7 +300,11 @@ pub fn visible(all: &[DownloadInfo], filter: Filter, search: &str, sort: Sort) -
         })
         .map(|(ix, _)| ix)
         .collect();
-    rows.sort_by(|a, b| sort.compare(&all[*a], &all[*b]));
+    if in_queue_order(filter, sort) {
+        rows.sort_by_key(|ix| (all[*ix].position, all[*ix].id));
+    } else {
+        rows.sort_by(|a, b| sort.compare(&all[*a], &all[*b]));
+    }
     rows
 }
 
@@ -257,7 +348,7 @@ pub fn clipboard_links(text: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use luvea_engine::{DownloadId, Failure};
+    use luvea_engine::{DownloadId, Failure, MAIN};
 
     pub fn info(id: i64, name: &str, state: State) -> DownloadInfo {
         DownloadInfo {
@@ -274,6 +365,9 @@ pub(crate) mod tests {
             failure: None,
             added: 100 + id as u64,
             finished: None,
+            queue: None,
+            position: 0,
+            limit: None,
         }
     }
 
@@ -331,6 +425,67 @@ pub(crate) mod tests {
                 descending,
             };
             assert_eq!(names(&all, visible(&all, Filter::All, "", sort)), want);
+        }
+    }
+
+    #[test]
+    fn a_queue_shows_its_own_order() {
+        let queue = Some(luvea_engine::MAIN);
+        let mut all = [
+            info(1, "b", State::Queued),
+            info(2, "a", State::Queued),
+            info(3, "elsewhere", State::Queued),
+        ];
+        (all[0].queue, all[0].position) = (queue, 1);
+        (all[1].queue, all[1].position) = (queue, 0);
+        let show = |sort| names(&all, visible(&all, Filter::Queue(MAIN), "", sort));
+        assert_eq!(show(Sort::default()), ["a", "b"]);
+        let by_name = Sort {
+            by: SortBy::Name,
+            descending: true,
+        };
+        assert_eq!(show(by_name), ["b", "a"]);
+    }
+
+    #[test]
+    fn describes_schedules() {
+        let mut s = Schedule {
+            start: 0,
+            stop: None,
+            days: [true; 7],
+        };
+        assert_eq!(schedule_text(&s, true), "Starts at 00:00 every day");
+        s.start = 13 * 60 + 5;
+        s.days = [true, true, true, true, true, false, false];
+        assert_eq!(
+            schedule_text(&s, false),
+            "Starts at 1:05 PM Monday to Friday"
+        );
+        s.days = [false, true, false, false, false, false, true];
+        s.stop = Some(30);
+        assert_eq!(
+            schedule_text(&s, true),
+            "Starts at 13:05 Tue, Sun, stops at 00:30"
+        );
+        assert_eq!(clock(12 * 60, false), "12:00 PM");
+        assert_eq!(clock(0, false), "12:00 AM");
+    }
+
+    #[test]
+    fn reads_speeds() {
+        const MB: u64 = 1024 * 1024;
+        for (text, want) in [
+            ("2", Some(2 * MB)),
+            (" 1.5 MB/s ", Some(MB * 3 / 2)),
+            ("1,5", Some(MB * 3 / 2)),
+            ("500kb", Some(500 * 1024)),
+            ("1 kb", None),
+            ("0", None),
+            ("", None),
+            ("fast", None),
+            ("5 apples", None),
+        ] {
+            assert_eq!(read_speed(text), want, "{text}");
         }
     }
 

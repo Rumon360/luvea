@@ -3,7 +3,8 @@
 
 use gpui_kit::{AppContext as _, Context, EventEmitter};
 use luvea_engine::{
-    DownloadId, DownloadInfo, Engine, Event, Failure, NewDownload, RequestDetails, Segment, State,
+    DownloadId, DownloadInfo, Engine, Event, Failure, NewDownload, Plan, Queue, QueueId,
+    RequestDetails, Segment, State, Then,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,6 +23,8 @@ pub enum Change {
     Progress,
     /// A download finished or stopped by itself.
     Ended(DownloadId),
+    /// A queue ran out of downloads.
+    QueueFinished(Then),
     /// Something the user asked for didn't work.
     Error(String),
 }
@@ -34,6 +37,9 @@ struct History {
 pub struct Downloads {
     engine: Engine,
     rows: Vec<DownloadInfo>,
+    queues: Vec<Queue>,
+    /// Stopped by "Pause all", so "Resume all" starts them.
+    held: Vec<QueueId>,
     /// Removed from the list, but still undoable.
     hidden: Vec<DownloadId>,
     history: HashMap<DownloadId, History>,
@@ -67,6 +73,8 @@ impl Downloads {
         .detach();
         Self {
             rows: engine.list(),
+            queues: engine.queues(),
+            held: Vec::new(),
             engine,
             hidden: Vec::new(),
             history: HashMap::new(),
@@ -79,6 +87,14 @@ impl Downloads {
 
     pub fn rows(&self) -> &[DownloadInfo] {
         &self.rows
+    }
+
+    pub fn queues(&self) -> &[Queue] {
+        &self.queues
+    }
+
+    pub fn queue(&self, id: QueueId) -> Option<&Queue> {
+        self.queues.iter().find(|q| q.id == id)
     }
 
     pub fn get(&self, id: DownloadId) -> Option<&DownloadInfo> {
@@ -95,6 +111,7 @@ impl Downloads {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.rows = self.engine.list();
+        self.queues = self.engine.queues();
         self.rows.retain(|d| !self.hidden.contains(&d.id));
         cx.emit(Change::List);
         cx.notify();
@@ -132,6 +149,16 @@ impl Downloads {
                 self.hidden.retain(|h| *h != id);
                 self.history.remove(&id);
                 cx.emit(Change::List);
+            }
+            Event::Queues => {
+                self.queues = self.engine.queues();
+                cx.emit(Change::List);
+            }
+            Event::QueueFinished(id) => {
+                if let Some(q) = self.queue(id) {
+                    let then = q.plan.then;
+                    cx.emit(Change::QueueFinished(then));
+                }
             }
             Event::Progress(all) => {
                 let now = Instant::now();
@@ -195,6 +222,70 @@ impl Downloads {
     pub fn resume(&self, ids: Vec<DownloadId>, cx: &mut Context<Self>) {
         for id in ids {
             self.act(cx, async move |e| e.resume(id).await);
+        }
+    }
+
+    pub fn pause_all(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let work = cx.background_spawn(async move { engine.pause_all().await });
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            this.update(cx, |this, cx| match done {
+                Ok(queues) => this.held.extend(queues),
+                Err(e) => cx.emit(Change::Error(e.message)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn resume_all(&mut self, cx: &mut Context<Self>) {
+        self.resume(self.ids(State::Paused), cx);
+        for id in std::mem::take(&mut self.held) {
+            self.run_queue(id, true, cx);
+        }
+    }
+
+    pub fn run_queue(&self, id: QueueId, on: bool, cx: &mut Context<Self>) {
+        self.act(cx, async move |e| match on {
+            true => e.start_queue(id).await,
+            false => e.stop_queue(id).await,
+        });
+    }
+
+    fn report<T>(&self, done: Result<T, Failure>, cx: &mut Context<Self>) -> Option<T> {
+        done.map_err(|e| cx.emit(Change::Error(e.message))).ok()
+    }
+
+    pub fn add_queue(&self, plan: Plan, cx: &mut Context<Self>) -> Option<QueueId> {
+        self.report(self.engine.add_queue(plan), cx)
+    }
+
+    pub fn change_queue(&self, id: QueueId, plan: Plan, cx: &mut Context<Self>) {
+        self.report(self.engine.change_queue(id, plan), cx);
+    }
+
+    pub fn remove_queue(&self, id: QueueId, cx: &mut Context<Self>) {
+        self.act(cx, async move |e| e.remove_queue(id).await);
+    }
+
+    /// In the order given, so a selection keeps its order.
+    pub fn enqueue(&self, ids: Vec<DownloadId>, to: Option<QueueId>, cx: &mut Context<Self>) {
+        self.act(cx, async move |e| {
+            for id in ids {
+                e.enqueue(id, to).await?;
+            }
+            Ok(())
+        });
+    }
+
+    pub fn shift(&self, queue: QueueId, ids: &[DownloadId], up: bool, cx: &mut Context<Self>) {
+        self.report(self.engine.shift(queue, ids, up), cx);
+    }
+
+    pub fn limit(&self, ids: &[DownloadId], limit: Option<u64>, cx: &mut Context<Self>) {
+        for id in ids {
+            self.report(self.engine.set_download_limit(*id, limit), cx);
         }
     }
 

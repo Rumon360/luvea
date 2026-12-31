@@ -10,7 +10,7 @@ use gpui_kit::{
         notification::Notification,
     },
 };
-use luvea_engine::{DownloadId, DownloadInfo, State};
+use luvea_engine::{DownloadId, DownloadInfo, QueueId, State};
 use std::rc::Rc;
 
 /// `“report.pdf”`, or `3 files` when there are several.
@@ -101,6 +101,20 @@ pub fn remove(
                     d.remove(left, cx);
                 });
             }),
+        cx,
+    );
+}
+
+pub fn delete_queue(downloads: Entity<Downloads>, id: QueueId, window: &mut Window, cx: &mut App) {
+    let Some(q) = downloads.read(cx).queue(id) else {
+        return;
+    };
+    ask(
+        format!("Delete “{}”?", q.plan.name),
+        "Downloads in it stay on your list, paused.",
+        "Delete queue",
+        move |_, cx| downloads.update(cx, |d, cx| d.remove_queue(id, cx)),
+        window,
         cx,
     );
 }

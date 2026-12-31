@@ -22,6 +22,11 @@ pub fn speed(bytes_per_second: u64) -> String {
     format!("{}/s", size(bytes_per_second))
 }
 
+/// A speed someone chose: `2 MB/s` rather than `2.0 MB/s`.
+pub fn limit(bytes_per_second: u64) -> String {
+    speed(bytes_per_second).replacen(".0 ", " ", 1)
+}
+
 /// Two units at most: `45s`, `1m 22s`, `3h 5m`, `2d 4h`.
 pub fn duration(seconds: u64) -> String {
     let (d, h, m, s) = (
@@ -77,6 +82,8 @@ mod tests {
         assert_eq!(size(1024 * 1023), "1.0 MB");
         assert_eq!(size(96 * 1024 * 1024), "96 MB");
         assert_eq!(size(6227702579), "5.8 GB");
+        assert_eq!(limit(2 * 1024 * 1024), "2 MB/s");
+        assert_eq!(limit(1536 * 1024), "1.5 MB/s");
     }
 
     #[test]

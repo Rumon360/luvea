@@ -36,6 +36,10 @@ pub struct Settings {
     /// The "still running" message has been shown.
     pub told_about_tray: bool,
     pub window: Option<WindowPlace>,
+    /// Bytes per second for all downloads together.
+    pub speed_limit: Option<u64>,
+    /// What the switch by the clock turns on.
+    pub last_limit: u64,
 }
 
 impl Default for Settings {
@@ -48,6 +52,8 @@ impl Default for Settings {
             keep_running: true,
             told_about_tray: false,
             window: None,
+            speed_limit: None,
+            last_limit: 1024 * 1024,
         }
     }
 }
@@ -63,6 +69,8 @@ impl Settings {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         s.connections = s.connections.clamp(1, 32);
+        s.speed_limit = s.speed_limit.filter(|l| *l > 0);
+        s.last_limit = s.last_limit.max(1024);
         s
     }
 

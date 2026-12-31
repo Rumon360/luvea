@@ -6,6 +6,7 @@ mod format;
 mod icons;
 mod model;
 mod platform;
+mod power;
 mod settings;
 mod theme;
 mod tray;
@@ -48,6 +49,7 @@ fn run() -> Result<()> {
                 connections: settings.connections,
                 ..Default::default()
             },
+            speed_limit: settings.speed_limit,
         })
     }
     .map_err(|e| anyhow::anyhow!(e.message))?;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
 const ICON: &[u8] = include_bytes!("../assets/tray.rgba");
@@ -15,12 +15,14 @@ pub enum Command {
     Open,
     PauseAll,
     ResumeAll,
+    ToggleLimit,
     Quit,
 }
 
 pub struct Tray {
     icon: TrayIcon,
     tooltip: String,
+    limit: CheckMenuItem,
 }
 
 impl Tray {
@@ -34,17 +36,24 @@ impl Tray {
         ]
         .map(|(text, command)| (MenuItem::new(text, true, None), command));
 
+        let limit = CheckMenuItem::new("Limit speed", true, false, None);
         let menu = Menu::new();
         for (ix, (item, _)) in items.iter().enumerate() {
+            if ix == 3 {
+                menu.append(&limit)?;
+            }
             if ix == 1 || ix == 3 {
                 menu.append(&PredefinedMenuItem::separator())?;
             }
             menu.append(item)?;
         }
+        let limit_id = limit.id().clone();
         let commands = items.map(|(item, command)| (item.id().clone(), command));
         let clicks = send.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
-            if let Some((_, command)) = commands.iter().find(|(id, _)| *id == e.id) {
+            if e.id == limit_id {
+                send.send(Command::ToggleLimit).ok();
+            } else if let Some((_, command)) = commands.iter().find(|(id, _)| *id == e.id) {
                 send.send(*command).ok();
             }
         })));
@@ -68,7 +77,13 @@ impl Tray {
         Ok(Self {
             icon,
             tooltip: "Luvea".into(),
+            limit,
         })
+    }
+
+    pub fn show_limit(&self, speed: &str, on: bool) {
+        self.limit.set_text(format!("Limit speed to {speed}"));
+        self.limit.set_checked(on);
     }
 
     pub fn set_tooltip(&mut self, text: String) {
