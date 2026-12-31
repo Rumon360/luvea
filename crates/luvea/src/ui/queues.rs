@@ -492,7 +492,9 @@ pub fn countdown(window: &mut Window, cx: &mut App) -> Option<DialogId> {
                         Button::new("power-cancel")
                             .primary()
                             .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            // The window closes this dialog once the
+                            // countdown is gone. `on_close` isn't called here.
+                            .on_click(|_, _, cx| power::cancel(cx)),
                     ),
             )
     }))
